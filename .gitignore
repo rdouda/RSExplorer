@@ -1,0 +1,5 @@
+target/
+.file-explorer-data/
+*.db
+*.db-shm
+*.db-wal
