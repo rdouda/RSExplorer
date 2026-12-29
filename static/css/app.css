@@ -116,8 +116,8 @@ input.sw:checked { background: var(--accent); } input.sw:checked::after { transf
 .filter { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 9px; width: 210px; border-radius: 9px; background: var(--raised); border: 1px solid var(--line); color: var(--muted); transition: width .15s; }
 .filter:focus-within { width: 300px; border-color: var(--accent); color: var(--text-2); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent); }
 .filter input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; } .filter .x { color: var(--muted); }
-.cmdbar { display: flex; align-items: center; gap: 2px; padding: 3px 10px 6px; background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: nowrap; overflow: hidden; }
-.cmdbar .tb span { font-weight: 500; } .cmdbar.bare { padding: 0; height: 1px; }
+.cmdbar { display: flex; align-items: center; gap: 2px; height: 40px; flex: none; padding: 3px 10px 6px; background: var(--surface); border-bottom: 1px solid var(--line); flex-wrap: nowrap; overflow: hidden; }
+.cmdbar .tb span { font-weight: 500; }
 
 /* ---------------------------------- sidebar ----------------------------------- */
 .side { background: var(--surface); display: flex; flex-direction: column; min-height: 0; border-right: 0; }

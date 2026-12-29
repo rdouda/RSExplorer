@@ -59,6 +59,7 @@
 .ql-foot { display: flex; justify-content: center; gap: 22px; padding: 7px; border-top: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: 12px; } .ql-foot kbd { margin-right: 3px; }
 
 /* ------------------------------------- palette ----------------------------------- */
+.pal.quick { width: 100%; height: 100vh; max-height: none; border: 0; border-radius: 0; box-shadow: none; animation: none; }
 .pal-scrim { align-items: start; padding-top: 11vh; background: rgb(8 12 22 / .38); }
 .pal { transition: width .12s; width: min(680px, 94vw); background: var(--raised); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-pop); overflow: hidden; animation: pop .12s ease-out; display: flex; flex-direction: column; max-height: 70vh; }
 .pal-in { flex: none; display: flex; align-items: center; gap: 12px; padding: 0 16px; height: 54px; border-bottom: 1px solid var(--line); color: var(--muted); } .pal-in input { flex: 1; border: 0; outline: 0; background: none; font-size: 15px; color: var(--text); min-width: 0; }

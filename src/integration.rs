@@ -8,6 +8,8 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const MENU: [&str; 3] = [r"Software\Classes\Directory\shell\RSExplorer", r"Software\Classes\Drive\shell\RSExplorer", r"Software\Classes\Directory\Background\shell\RSExplorer"];
 /// The default action for a double-clicked folder or drive.
 const DEFAULTS: [&str; 2] = [r"Software\Classes\Directory\shell", r"Software\Classes\Drive\shell"];
+/// What "show in folder", This PC and programs that ask for "open" or "explore" run.
+const VERBS: [&str; 2] = [r"Software\Classes\Folder\shell\open", r"Software\Classes\Folder\shell\explore"];
 /// What Win+E runs.
 const WIN_E: &str = r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
 
@@ -15,6 +17,15 @@ fn user() -> RegKey { RegKey::predef(HKEY_CURRENT_USER) }
 fn text(key: &str, name: &str) -> Option<String> { user().open_subkey(key).ok()?.get_value(name).ok() }
 fn put(key: &str, name: &str, v: &str) -> io::Result<()> { user().create_subkey(key)?.0.set_value(name, &v) }
 fn drop_tree(key: &str) -> io::Result<()> { match user().delete_subkey_all(key) { Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e), _ => Ok(()) } }
+
+/// Points a verb at RSExplorer. The empty DelegateExecute stops Windows using its own handler.
+fn put_command(verb: &str, line: &str) -> io::Result<()> {
+    let key = format!(r"{verb}\command");
+    put(&key, "", line)?;
+    put(&key, "DelegateExecute", "")
+}
+
+fn ours(verb: &str) -> bool { text(&format!(r"{verb}\command"), "").is_some_and(|c| c.to_lowercase().contains("rsexplorer")) }
 
 fn set_menu(exe: &str) -> io::Result<()> {
     for k in MENU {
@@ -43,17 +54,22 @@ pub fn apply(key: &str, on: bool, exe: &Path) -> io::Result<()> {
         ("default", true) => {
             set_menu(&exe)?;
             for k in DEFAULTS { put(k, "", "RSExplorer")?; }
-            let cmd = format!(r"{WIN_E}\shell\opennewwindow\command");
-            put(&cmd, "", &format!("\"{exe}\""))?;
-            put(&cmd, "DelegateExecute", "")
+            for v in VERBS { put_command(v, &format!("\"{exe}\" \"%1\""))?; }
+            put_command(&format!(r"{WIN_E}\shell\opennewwindow"), &format!("\"{exe}\" --quick"))
         }
         ("default", false) => {
             for k in DEFAULTS {
                 // Only undo what is ours; another program may have taken over since.
                 if text(k, "").as_deref() == Some("RSExplorer") { user().open_subkey_with_flags(k, winreg::enums::KEY_WRITE)?.delete_value("")?; }
             }
-            let ours = text(&format!(r"{WIN_E}\shell\opennewwindow\command"), "").is_some_and(|c| c.to_lowercase().contains("rsexplorer"));
-            if ours { drop_tree(WIN_E) } else { Ok(()) }
+            for v in VERBS {
+                if ours(v) {
+                    drop_tree(&format!(r"{v}\command"))?;
+                    // Only removes the verb itself if nothing else is left in it.
+                    let _ = user().delete_subkey(v);
+                }
+            }
+            if ours(&format!(r"{WIN_E}\shell\opennewwindow")) { drop_tree(WIN_E) } else { Ok(()) }
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "unknown setting")),
     }

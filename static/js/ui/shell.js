@@ -27,6 +27,7 @@ function TabBar() {
     ev.preventDefault();
     app.showMenu(ev.clientX, ev.clientY, [
       { label: 'Duplicate tab', icon: 'copy', onClick: () => app.newTab(t.pane.view === 'browse' ? t.pane.path : null) },
+      ...(inApp && app.tabs.length > 1 ? [{ label: 'Move to new window', icon: 'external', onClick: () => { app.tabInNewWindow(t); app.closeTab(t.id); } }] : []),
       { label: 'Close tab', icon: 'close', onClick: () => app.closeTab(t.id) },
       { label: 'Close other tabs', onClick: () => app.tabs.filter((x) => x.id !== t.id).forEach((x) => app.closeTab(x.id)), disabled: app.tabs.length < 2 },
     ]);
@@ -40,6 +41,8 @@ function TabBar() {
         return html`<div key=${t.id} role="tab" aria-selected=${t.id === app.activeTab} class=${cls('tab', t.id === app.activeTab && 'on', dropTab === t.id && 'drop-on')}
           title=${p.path || p.title} onClick=${() => app.selectTab(t.id)} onAuxClick=${(e) => { if (e.button === 1) { e.preventDefault(); app.closeTab(t.id); } }}
           onContextMenu=${(e) => tabMenu(e, t)}
+          draggable=${inApp ? 'true' : 'false'} onDragStart=${(e) => { e.dataTransfer.setData('application/x-tab', t.id); e.dataTransfer.effectAllowed = 'move'; }}
+          onDragEnd=${(e) => { const bar = e.currentTarget.closest('.tabbar'); if (bar) app.tabInNewWindow(t, 'tearOff', { strip: bar.getBoundingClientRect().bottom, only: app.tabs.length === 1 }); }}
           onDragOver=${(e) => { if (app.drag && p.view === 'browse') { e.preventDefault(); setDropTab(t.id); } }} onDragLeave=${() => setDropTab(null)}
           onDrop=${(e) => { setDropTab(null); if (app.drag && p.view === 'browse') { e.preventDefault(); const paths = app.drag.paths; app.drag = null; app.ops.drop(paths, p.path, e); } }}>
           ${p.view === 'browse' ? html`<${FolderIcon} size=${16} color=${p.data?.label} />` : html`<${Icon} n=${icon} size=${15} />`}
@@ -225,7 +228,7 @@ function CommandBar() {
     app.showMenu(r.left, r.bottom + 4, [mk('newFolder'), mk('newFile'), mk('newMd'), { type: 'sep' }, mk('upload')]);
   };
   const inBrowse = pane.view === 'browse';
-  if (!inBrowse && pane.view !== 'search') return html`<div class="cmdbar bare"></div>`;
+  if (!inBrowse && pane.view !== 'search') return html`<div class="cmdbar"></div>`;
   return html`<div class="cmdbar">
     <button class=${cls('tb primary', !inBrowse && 'dis')} disabled=${!inBrowse} onClick=${newMenu} title="Create new…"><${Icon} n="plus" /><span>New</span><${Icon} n="chevD" size=${12} class="caret" /></button>
     <span class="vsep"></span>
@@ -285,13 +288,16 @@ export function Splitter({ kind }) {
     ev.preventDefault();
     const s = app.settings;
     const x0 = ev.clientX, w0 = kind === 'sidebar' ? s.sidebarW : s.detailsW;
+    // The widths are set on `.app`, so that is where the drag has to change them.
+    const root = ev.currentTarget.closest('.app');
+    let width = null;
     const move = (m) => {
       const dx = m.clientX - x0;
       const w = clamp(kind === 'sidebar' ? w0 + dx : w0 - dx, 180, 560);
-      document.documentElement.style.setProperty(kind === 'sidebar' ? '--side-w' : '--det-w', `${w}px`);
-      Splitter.w = w;
+      root.style.setProperty(kind === 'sidebar' ? '--side-w' : '--det-w', `${w}px`);
+      width = w;
     };
-    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); document.body.classList.remove('resizing'); if (Splitter.w) app.setSettings(kind === 'sidebar' ? { sidebarW: Splitter.w } : { detailsW: Splitter.w }); };
+    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); document.body.classList.remove('resizing'); if (width) app.setSettings(kind === 'sidebar' ? { sidebarW: width } : { detailsW: width }); };
     document.body.classList.add('resizing');
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
   };

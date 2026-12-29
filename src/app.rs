@@ -19,8 +19,12 @@ use std::{
 pub struct Args {
     /// A folder (or file) to show.
     pub path: Option<String>,
+    /// A shell folder that only Windows can show, such as Control Panel or the Recycle Bin.
+    pub foreign: Option<String>,
     /// Start in the tray, for "start with Windows".
     pub hidden: bool,
+    /// Show the small launcher window: what Win+E runs.
+    pub quick: bool,
     pub quit: bool,
     pub uninstall: bool,
     pub silent: bool,
@@ -36,6 +40,7 @@ impl Args {
             let s = x.to_string_lossy().to_string();
             match s.as_str() {
                 "--hidden" => a.hidden = true,
+                "--quick" => a.quick = true,
                 "--quit" => a.quit = true,
                 "--uninstall" => a.uninstall = true,
                 "--silent" => a.silent = true,
@@ -43,6 +48,7 @@ impl Args {
                 "--no-index" => a.no_index = true,
                 _ if s.starts_with("--port=") => a.port = s[7..].parse().ok(),
                 _ if s.starts_with("--") => {}
+                _ if foreign(&s).is_some() => a.foreign = foreign(&s),
                 _ => {
                     // Windows passes `"C:\"` as `C:"` because the backslash escapes the quote.
                     let p = display_path(&norm_path(s.trim_end_matches('"')));
@@ -53,6 +59,29 @@ impl Args {
         }
         a
     }
+}
+
+const THIS_PC: &str = "::{20d04fe0-3aea-1069-a2d8-08002b30309d}";
+
+/// What to give Windows Explorer for a folder that is not on disk. "This PC" is ours.
+fn foreign(arg: &str) -> Option<String> {
+    let low = arg.trim_end_matches('"').to_ascii_lowercase();
+    if low == THIS_PC || low.strip_prefix("shell:") == Some(THIS_PC) { return None; }
+    let arg = arg.trim_end_matches('"');
+    if low.starts_with("::") { Some(format!("shell:{arg}")) } else { low.starts_with("shell:").then(|| arg.to_string()) }
+}
+
+/// RSExplorer is what opens folders, so it has to pass on the ones it cannot show.
+#[cfg(windows)]
+pub fn open_in_windows(dir: &Path, target: &str) {
+    use std::os::windows::process::CommandExt;
+    // Should Windows send the same folder straight back, stop instead of going round forever.
+    let mark = dir.join("forwarded.txt");
+    let recent = std::fs::metadata(&mark).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(2));
+    if recent && std::fs::read_to_string(&mark).is_ok_and(|s| s == target) { return; }
+    let _ = std::fs::write(&mark, target);
+    let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+    let _ = std::process::Command::new(windows.join("explorer.exe")).raw_arg(format!("\"{target}\"")).spawn();
 }
 
 /* ---------------------------------- single instance ------------------------------ */
@@ -72,7 +101,9 @@ impl Drop for Instance { fn drop(&mut self) { let _ = std::fs::remove_file(&self
 
 /// Passes a second launch on to the running app.
 pub fn hand_over(dir: &Path, args: &Args) {
-    let (path, body) = if args.quit { ("/api/app/quit", json!({})) } else { ("/api/app/show", json!({ "path": args.path })) };
+    // "Start with Windows" while already running: nothing to show.
+    if args.hidden && !args.quit { return; }
+    let (path, body) = if args.quit { ("/api/app/quit", json!({})) } else { ("/api/app/show", json!({ "path": args.path, "quick": args.quick })) };
     // The first instance may still be starting up.
     for _ in 0..40 {
         let info: Option<Value> = std::fs::read_to_string(dir.join("app.json")).ok().and_then(|s| serde_json::from_str(&s).ok());
@@ -135,8 +166,8 @@ pub fn fatal(msg: &str) {
 }
 
 #[derive(Deserialize)]
-pub struct ShowReq { path: Option<String> }
-pub async fn show(State(st): State<St>, Json(r): Json<ShowReq>) -> Json<Value> { Json(json!({ "ok": st.tell_ui(UiEvent::Show(r.path)) })) }
+pub struct ShowReq { path: Option<String>, #[serde(default)] quick: bool }
+pub async fn show(State(st): State<St>, Json(r): Json<ShowReq>) -> Json<Value> { Json(json!({ "ok": st.tell_ui(if r.quick { UiEvent::Quick } else { UiEvent::Launch(r.path) }) })) }
 
 pub async fn quit(State(st): State<St>) -> Json<Value> { Json(json!({ "ok": st.tell_ui(UiEvent::Quit) })) }
 
@@ -150,9 +181,10 @@ pub async fn info(State(st): State<St>) -> ApiResult<Json<Value>> {
 #[derive(Deserialize)]
 pub struct IntegrationReq { key: String, on: bool }
 
-pub async fn set_integration(Json(r): Json<IntegrationReq>) -> ApiResult<Json<Value>> {
+pub async fn set_integration(State(st): State<St>, Json(r): Json<IntegrationReq>) -> ApiResult<Json<Value>> {
     blocking(move || {
         integration::set(&r.key, r.on).map_err(|e| ApiError::internal(format!("Windows did not accept the change: {e}")))?;
+        st.tell_ui(UiEvent::IntegrationChanged);
         Ok(Json(json!({ "integration": integration::current() })))
     })
     .await
@@ -181,6 +213,10 @@ mod tests {
         assert_eq!(p(&["C:\\Users\\me\\"]).path.as_deref(), Some("C:\\Users\\me"));
         assert_eq!(p(&["C:\""]).path.as_deref(), Some("C:\\"));
         assert_eq!(p(&["::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"]).path, None);
+        // "This PC" is ours; other shell folders go back to Windows.
+        assert_eq!(p(&["::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"]).foreign, None);
+        assert_eq!(p(&["::{645FF040-5081-101B-9F08-00AA002F954E}"]).foreign.as_deref(), Some("shell:::{645FF040-5081-101B-9F08-00AA002F954E}"));
+        assert_eq!(p(&["shell:RecycleBinFolder"]).foreign.as_deref(), Some("shell:RecycleBinFolder"));
         let a = p(&["--hidden", "--port=9000", "--unknown"]);
         assert!(a.hidden && a.port == Some(9000) && a.path.is_none());
     }

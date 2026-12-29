@@ -275,19 +275,48 @@ pub async fn get_settings(State(st): State<St>) -> ApiResult<Json<Value>> {
     .await
 }
 
-pub async fn put_settings(State(st): State<St>, Json(v): Json<Value>) -> ApiResult<Json<Value>> {
-    let text = serde_json::to_string(&v).map_err(|e| ApiError::bad(e.to_string()))?;
+/// Replaces the keys that are sent and keeps the others: every window saves its own changes.
+fn merge_settings(c: &rusqlite::Connection, patch: serde_json::Map<String, Value>) -> ApiResult<()> {
+    let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
+    let raw: Option<String> = tx.query_row("SELECT value FROM kv WHERE key = 'settings'", [], |r| r.get(0)).ok();
+    let mut all: serde_json::Map<String, Value> = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    all.extend(patch);
+    let text = Value::Object(all).to_string();
     if text.len() > 1_000_000 {
         return Err(ApiError::bad("Settings are too large"));
     }
-    db(&st, move |c| {
-        c.execute(
+    tx.execute(
             "INSERT INTO kv (key, value) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![text],
-        )?;
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub async fn put_settings(State(st): State<St>, Json(v): Json<serde_json::Map<String, Value>>) -> ApiResult<Json<Value>> {
+    let ui = st.clone();
+    db(&st, move |c| {
+        merge_settings(c, v)?;
+        ui.tell_ui(UiEvent::SettingsChanged);
         Ok(Json(json!({ "ok": true })))
     })
     .await
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn windows_do_not_overwrite_each_other() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        init_db(&c).unwrap();
+        let obj = |v: Value| v.as_object().unwrap().clone();
+        merge_settings(&c, obj(json!({ "tabs": ["a"], "theme": "dark" }))).is_ok().then_some(()).expect("saved");
+        merge_settings(&c, obj(json!({ "theme": "light" }))).is_ok().then_some(()).expect("saved");
+        let raw: String = c.query_row("SELECT value FROM kv WHERE key = 'settings'", [], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), json!({ "tabs": ["a"], "theme": "light" }));
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@ import { html, useEffect, useState } from '/vendor/preact.js';
 import { app } from '../state/app.js';
 import { useEmit } from '../lib/store.js';
 import { Icon, FolderIcon, LABELS, labelName } from '../lib/icons.js';
-import { baseName, cls, fmtBytes, samePath } from '../lib/util.js';
+import { baseName, cls, fmtBytes, parentPath, samePath } from '../lib/util.js';
 import { folderNodeMenu, runCommand } from '../state/commands.js';
 
 function dropHandlers(path, setDrop) {
@@ -80,6 +80,22 @@ function Pinned() {
   </section>`;
 }
 
+/** The five folders opened last, newest first. Drives and pinned folders are listed already. */
+function Recent() {
+  useEmit(app);
+  const pane = app.pane;
+  const list = (app.settings.recents || []).filter((r) => parentPath(r.p) && !app.isPinned(r.p)).slice(0, 5);
+  if (!list.length) return null;
+  return html`<section class="side-sec">
+    <h4>Recent</h4>
+    ${list.map((r) => { const name = baseName(r.p) || r.p; return html`<div key=${r.p} class=${cls('tn-row pin', pane.cwd && samePath(pane.cwd, r.p) && 'on')} style=${{ paddingLeft: '10px' }}
+      onClick=${() => app.go(r.p)} onAuxClick=${(e) => { if (e.button === 1) { e.preventDefault(); app.newTab(r.p, { activate: false }); } }}
+      onContextMenu=${(e) => { e.preventDefault(); app.showMenu(e.clientX, e.clientY, folderNodeMenu(r.p, name)); }} title=${r.p}>
+      <${FolderIcon} size=${18} name=${name} /><span class="tn-name" dir="auto">${name}</span>
+    </div>`; })}
+  </section>`;
+}
+
 function Labels() {
   const pane = app.pane;
   const open = (init) => pane.openSearch({ ...init, scope: 'all', base: pane.cwd, run: true });
@@ -105,6 +121,7 @@ export function Sidebar() {
     </nav>
     <div class="side-scroll" role="tree">
       <${Pinned} />
+      <${Recent} />
       <section class="side-sec">
         <h4>This PC</h4>
         ${app.home && html`<${Node} path=${app.home} name=${baseName(app.home) || 'Home'} root icon=${html`<${Icon} n="home" size=${17} class="tn-ico" />`} />`}

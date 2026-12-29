@@ -220,7 +220,7 @@ function Settings({ close }) {
           <h3>Default view</h3>
           <div class="seg-ctl wide">${[['details', 'Details'], ['compact', 'Compact'], ['grid', 'Icons']].map(([k, l]) => html`<button class=${cls(s.viewMode === k && 'on')} onClick=${() => { app.setSettings({ viewMode: k }); app.pane.setView(k); }}>${l}</button>`)}</div>`}
         ${tab === 'win' && html`
-          <${Switch} label="Use for folders and Win+E" desc="Folders opened from the desktop and most programs, and the Win+E shortcut, come here instead of Windows Explorer." on=${!!win.default} onChange=${(v) => plug('default', v)} />
+          <${Switch} label="Use for folders and Win+E" desc="Folders, “Show in folder”, and This PC open here instead of Windows Explorer, and Win+E opens quick search. Control Panel and the Recycle Bin still open in Windows." on=${!!win.default} onChange=${(v) => plug('default', v)} />
           <${Switch} label="“Open in RSExplorer” in the right-click menu" desc="On folders and drives in Windows Explorer and on the desktop." on=${!!win.menu} onChange=${(v) => plug('menu', v)} />
           <${Switch} label="Start with Windows" desc="Waits quietly in the tray, so the first window opens instantly." on=${!!win.startup} onChange=${(v) => plug('startup', v)} />
           <${Switch} label="Keep running when closed" desc="Closing the window leaves RSExplorer in the tray. Turn off to quit instead." on=${s.closeToTray} onChange=${(v) => app.setSettings({ closeToTray: v, trayHint: true })} />

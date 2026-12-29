@@ -67,15 +67,23 @@ pub type ApiResult<T> = Result<T, ApiError>;
 /// Requests from the API to the native window.
 #[derive(Debug)]
 pub enum UiEvent {
-    /// Bring the window up, optionally at a path.
-    Show(Option<String>),
+    /// Bring the last used window up.
+    Show,
+    /// The program was started again: a new window, or the given path.
+    Launch(Option<String>),
     Quit,
-    /// Raw message from the page.
-    Page(String),
-    /// Files dropped from another program: (drop target, paths).
-    Dropped(String, Vec<String>),
+    /// Win+E: show or put away the small launcher window.
+    Quick,
+    /// Raw message from the page in a window.
+    Page(u32, String),
+    /// Files dropped from another program: (window, drop target, paths).
+    Dropped(u32, String, Vec<String>),
     Search,
-    FullScreen(bool),
+    FullScreen(u32, bool),
+    /// A window saved settings; the others should read them.
+    SettingsChanged,
+    /// "Open folders with RSExplorer" may have been turned on or off.
+    IntegrationChanged,
 }
 pub type UiSender = Box<dyn Fn(UiEvent) + Send + Sync>;
 

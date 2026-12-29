@@ -86,6 +86,9 @@ fn main() {
     #[cfg(windows)]
     if args.uninstall { app::uninstall(&dir, args.silent); return; }
 
+    #[cfg(windows)]
+    if let Some(target) = &args.foreign { app::open_in_windows(&dir, target); return; }
+
     // One instance: a second launch hands its folder to the first and leaves.
     let Some(lock) = app::Instance::claim(&dir) else {
         app::hand_over(&dir, &args);

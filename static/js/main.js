@@ -11,12 +11,13 @@ import { Details } from './ui/details.js';
 import { ContextMenu, Toasts, DialogHost, TasksPanel } from './ui/overlays.js';
 import { Palette } from './ui/palette.js';
 import { QuickLook } from './ui/quicklook.js';
+import { Quick } from './ui/quick.js';
 
 function Root() {
   useEmit(app, app.ready ? app.pane : null);
   useEffect(() => {
     window.addEventListener('keydown', handleKey);
-    const stop = (e) => { if (e.dataTransfer && (e.dataTransfer.types.includes('Files') || app.drag)) e.preventDefault(); };
+    const stop = (e) => { if (e.dataTransfer && (e.dataTransfer.types.includes('Files') || e.dataTransfer.types.includes('application/x-tab') || app.drag)) e.preventDefault(); };
     window.addEventListener('dragover', stop);
     window.addEventListener('drop', stop);
     // Mouse back/forward buttons navigate history.
@@ -45,5 +46,9 @@ function Root() {
   </div>`;
 }
 
-render(html`<${Root} />`, document.getElementById('root'));
-app.init().catch((e) => { console.error(e); document.getElementById('root').textContent = `Failed to start: ${e.message}`; });
+// The Win+E window loads the same page and shows only the launcher.
+if (window.__init?.quick) render(html`<${Quick} />`, document.getElementById('root'));
+else {
+  render(html`<${Root} />`, document.getElementById('root'));
+  app.init().catch((e) => { console.error(e); document.getElementById('root').textContent = `Failed to start: ${e.message}`; });
+}

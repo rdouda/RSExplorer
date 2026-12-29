@@ -16,9 +16,18 @@ This creates `dist\RSExplorer-Setup.exe`. It installs for the current user, need
 rights, and can make RSExplorer the program that opens folders and answers Win+E. Uninstall from
 *Installed apps* in Windows Settings; folders then open in Windows Explorer again.
 
+As the folder program it takes over folders, drives, This PC, *Show in folder* and Win+E. The taskbar
+and desktop stay Windows' own, as do Control Panel, the Recycle Bin, phones and file dialogs.
+*Show in folder* opens the folder, without the file selected.
+
 The installer is not code-signed, so Windows SmartScreen may ask once: *More info*, *Run anyway*.
 
 ## What it does
+
+**Win+E**
+- A small window in the middle of the screen: recent files and folders, and search, all from the
+  keyboard. `Enter` straight away opens RSExplorer; on a result it opens that, `Ctrl+Enter` shows in the folder, `Shift+Enter` shows all results in
+  RSExplorer, `Ctrl+O` opens RSExplorer, `Esc` closes. Needs *Use for folders and Win+E*.
 
 **Search**
 - `Ctrl+K` in the app, or `Ctrl+Alt+Space` in any program: files, folders, programs and commands,
@@ -36,7 +45,8 @@ The installer is not code-signed, so Windows SmartScreen may ask once: *More inf
 - Thumbnails for everything Windows has one for.
 
 **Everyday work**
-- Tabs, two panes, breadcrumbs, folder tree, pinned folders, colour labels and stars.
+- Tabs, two panes, breadcrumbs, folder tree, pinned and recent folders, colour labels and stars.
+- More windows: start RSExplorer again or drag a tab out of the tab strip.
 - Copy and paste with every other program, drag files in and out, paste a screenshot as a file.
 - Undo and redo for rename, move, copy, create, delete and compress. Bulk rename with preview.
 - The full Windows right-click menu under *More Windows options*, for 7-Zip, Git and the rest.

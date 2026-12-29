@@ -370,9 +370,18 @@ export class Pane extends Emitter {
     this._ta = (now - (this._taT || 0) > 900 ? '' : this._ta || '') + ch.toLowerCase();
     this._taT = now;
     const list = this.items.length ? this.order.map((p) => this.map.get(p)) : [];
-    const start = Math.max(0, list.findIndex((e) => e.path === this.cursor));
-    const hit = [...list.slice(this._ta.length > 1 ? start : start + 1), ...list.slice(0, start + 1)]
-      .find((e) => e.name.toLowerCase().startsWith(this._ta));
+    const at = list.findIndex((e) => e.path === this.cursor);
+    // The same key again and again steps through everything starting with it, round and round.
+    // Different keys spell out the start of a name, and may stay on the current one.
+    const find = (typed) => {
+      const repeat = [...typed].every((c) => c === typed[0]);
+      const from = Math.max(0, repeat ? at + 1 : at);
+      const text = repeat ? typed[0] : typed;
+      return [...list.slice(from), ...list.slice(0, from)].find((e) => e.name.toLowerCase().startsWith(text));
+    };
+    let hit = find(this._ta);
+    // Nothing is spelled that way, so this key starts afresh: D, D, then A goes to the A's.
+    if (!hit && this._ta.length > 1) { this._ta = ch.toLowerCase(); hit = find(this._ta); }
     if (hit) { this.scrollTo = hit.path; this.selectOnly([hit.path]); this.scrollTo = hit.path; }
   }
 

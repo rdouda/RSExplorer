@@ -16,11 +16,20 @@ const DEFAULTS = {
   searchHistory: [], openInside: true, autoplay: true, closeToTray: true, hotkey: true, trayHint: false,
 };
 
+// What a window has open. Only the first window saves it, to be restored at the next start.
+const LAYOUT = ['tabs', 'activeTab', 'split', 'splitPath'];
+// What every window keeps to itself after it has started.
+const LOCAL = [...LAYOUT, 'treeOpen', 'sidebarOpen', 'detailsOpen'];
+
 class App extends Emitter {
   constructor() {
     super();
     this.settings = structuredClone(DEFAULTS);
     this.ready = false;
+    // A second window gets what to show from the native side, before the page runs.
+    this.init0 = window.__init || {};
+    this.primary = !this.init0.secondary;
+    this._dirty = new Set();
     this.drives = []; this.places = []; this.home = null; this.platform = 'windows'; this.sep = '\\';
     this.index = null; this.appInfo = null; this.apps = []; this.maximized = false;
 
@@ -57,16 +66,19 @@ class App extends Emitter {
     } catch (e) { this.toast(`Could not read drives: ${e.message}`, { kind: 'error' }); }
     if (!this.settings.pins) {
       this.settings.pins = this.places.filter((x) => x.name !== 'Home').map((x) => ({ name: x.name, path: x.path }));
+      this._dirty.add('pins');
     }
     await this.pollIndex(true);
     get('/api/app').then((i) => { this.appInfo = i; this.emit(); }).catch(() => {});
 
+    if (!this.primary) Object.assign(this.settings, { tabs: [this.init0.path || null], activeTab: 0, split: false });
     const saved = this.settings.tabs?.length ? this.settings.tabs : [this.home];
     for (const path of saved) {
       const pane = new Pane(this, { side: 'a' });
       const tab = { id: uid('t'), pane };
       this.tabs.push(tab);
-      pane.open(path, { push: true }).catch(() => {});
+      if (!path && this.init0.view) pane.showView(this.init0.view);
+      else pane.open(path, { push: true }).catch(() => {});
     }
     this.activeTab = this.tabs[Math.min(this.settings.activeTab || 0, this.tabs.length - 1)].id;
     if (this.settings.split) {
@@ -101,6 +113,20 @@ class App extends Emitter {
         break;
       case 'search': this.closeQuickLook(); this.dialogs.forEach((d) => this.closeDialog(d.id, null)); this.openPalette(); break;
       case 'max': this.maximized = m.on; this.emit(); break;
+      // The first window was closed; this one now keeps the tabs for the next start.
+      case 'primary':
+        this.primary = true;
+        this.setSettings({ split: !!this.paneB });
+        this.layoutChanged();
+        break;
+      case 'settings': this.syncSettings(); break;
+      case 'searchFor': this.closePalette(); this.closeQuickLook(); this.pane.openSearch({ q: m.q, scope: 'all', base: this.pane.cwd, run: true }); break;
+      case 'addTab': {
+        const t = this.newTab(m.path);
+        if (!m.path && m.view) t.pane.showView(m.view);
+        break;
+      }
+      case 'tornOff': if (this.tabs.length > 1) this.closeTab(m.id); break;
       // The page may still be handling the drop itself.
       case 'dragEnd': setTimeout(() => { this.drag = null; this.emit(); }, 400); break;
       case 'menuDone': setTimeout(() => this.reloadPanes(), 300); break;
@@ -126,6 +152,7 @@ class App extends Emitter {
 
   setSettings(patch) {
     Object.assign(this.settings, patch);
+    Object.keys(patch).forEach((k) => this.markDirty(k));
     if ('theme' in patch || 'accent' in patch || 'density' in patch) this.applyLook();
     if ('closeToTray' in patch) native('tray', { on: patch.closeToTray });
     if ('hotkey' in patch) native('hotkey', { on: patch.hotkey });
@@ -145,8 +172,26 @@ class App extends Emitter {
 
   get isDark() { const t = this.settings.theme; return t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches); }
 
+  markDirty(key) { if (this.primary || !LAYOUT.includes(key)) this._dirty.add(key); }
+
+  /** Sends only what this window changed, so windows do not overwrite each other. */
   async saveSettings() {
-    try { await put('/api/settings', this.settings); } catch (_) { /* non-fatal */ }
+    if (!this._dirty.size) return;
+    const keys = [...this._dirty];
+    this._dirty.clear();
+    try { await put('/api/settings', Object.fromEntries(keys.map((k) => [k, this.settings[k]]))); } catch (_) { keys.forEach((k) => this._dirty.add(k)); }
+  }
+
+  /** Another window saved something: take it over, except what is this window's own. */
+  async syncSettings() {
+    let saved;
+    try { saved = (await get('/api/settings')).settings || {}; } catch (_) { return; }
+    const changed = Object.keys(saved).filter((k) => !LOCAL.includes(k) && !this._dirty.has(k) && JSON.stringify(saved[k]) !== JSON.stringify(this.settings[k]));
+    if (!changed.length) return;
+    changed.forEach((k) => { this.settings[k] = saved[k]; });
+    if (changed.some((k) => ['theme', 'accent', 'density'].includes(k))) this.applyLook();
+    if (changed.some((k) => ['showHidden', 'foldersFirst'].includes(k))) this.allPanes().forEach((p) => { p.derive(); p.emit(); });
+    this.emit();
   }
 
   /* --------------------------------- panes ---------------------------------- */
@@ -171,13 +216,21 @@ class App extends Emitter {
   }
 
   closeTab(id) {
-    if (this.tabs.length === 1) { this.tabs[0].pane.showHome(); return; }
+    // Closing the only tab closes the window.
+    if (this.tabs.length === 1) { if (inApp) this.closeWindow(); else this.tabs[0].pane.showHome(); return; }
     const i = this.tabs.findIndex((t) => t.id === id);
     if (i < 0) return;
     const [t] = this.tabs.splice(i, 1);
     this.closedTabs.push(t.pane.view === 'browse' ? t.pane.path : null);
     if (this.activeTab === id) this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)].id;
     this.layoutChanged(); this.emit();
+  }
+
+  /** Opens what a tab shows in a window of its own. */
+  tabInNewWindow(tab, cmd = 'newWindow', extra = {}) {
+    const p = tab.pane;
+    const path = p.view === 'browse' ? p.path : p.view === 'search' ? p.search?.base : null;
+    native(cmd, { id: tab.id, path: path || null, view: path ? null : p.view, ...extra });
   }
 
   reopenTab() { if (this.closedTabs.length) this.newTab(this.closedTabs.pop()); }
@@ -235,6 +288,7 @@ class App extends Emitter {
     if (i >= 0) { const [r] = list.splice(i, 1); list.unshift({ ...r, c: r.c + 1, t: Date.now() }); }
     else list.unshift({ p: path, c: 1, t: Date.now() });
     this.settings.recents = list.slice(0, 60);
+    this.markDirty('recents');
     this._save();
   }
 
@@ -256,6 +310,7 @@ class App extends Emitter {
     const ex = this.tree.expanded, key = `${top}|${path}`;
     if (ex.has(key)) ex.delete(key); else ex.add(key);
     this.settings.treeOpen = [...ex].slice(-200);
+    this.markDirty('treeOpen');
     this._save(); this.emit();
   }
 
