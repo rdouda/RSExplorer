@@ -1,69 +1,83 @@
-# Files — a local web file explorer
+# Files
 
-A fast, local-only file browser built with Rust (Axum) and a hand-written UI.
-It indexes file metadata into SQLite, so browsing, search, statistics and
-extension breakdowns stay instant even on large disks.
+A fast, local file explorer for Windows, macOS and Linux. A small Rust server does the
+filesystem work; the interface is a no-build Preact app that runs in your browser (or as an
+installed app window). Everything stays on your machine and listens on `127.0.0.1` only.
 
-## Run
-
-```powershell
-cargo run --release
+```
+cargo run --release            # then open http://127.0.0.1:8787
+cargo run --release -- --open  # …and open the browser for you
+PORT=9000 cargo run --release  # use another port
 ```
 
-Open <http://127.0.0.1:8787>. The server binds to localhost only.
+A release build embeds the whole UI into the executable, so `target/release/file-explorer`
+(`.exe` on Windows) is a single file you can copy anywhere. Debug builds read `static/`
+from disk, so UI edits show up on refresh without recompiling.
 
-Optional: set `PORT` to change the port. The index database lives in
-`%LOCALAPPDATA%\file-explorer\index.db` (or `$XDG_DATA_HOME/file-explorer/index.db`).
+**Tip:** in Chrome or Edge use *Install page as app* (or run `chrome --app=http://127.0.0.1:8787`)
+to get a standalone window where Ctrl+T and Ctrl+W manage tabs instead of the browser.
 
-## Features
+## What it does
 
-- Browse drives, folders and files with sizes, modified dates and types
-- List and grid views, sorting, keyboard navigation, history (back/forward)
-- Preview text, images, audio, video and PDF files in the details pane
-- Open files with their default application and reveal items in Windows Explorer
-- Full-text file name search with filters:
-  - extensions discovered from the index (no hardcoded list)
-  - custom extension input for ad-hoc filtering
-  - `*.png`, `.png` or `ext:png,jpg` shorthand in the search box
-  - item kind, size range, modified time and search scope
-- SQLite-backed metadata index with background indexing and live progress
-- Per-folder summaries and a global overview: totals, extension breakdown,
-  largest files, recently modified files
-- Drives panel with free/used space
-- Automatic light and dark theme
+**Browsing**
+- Tabs, plus a second pane for two-folder work (`Ctrl+\`). Breadcrumbs with sibling-folder menus, editable
+  address bar with autocomplete, back/forward/up (mouse buttons too), lazy folder tree, pinned folders.
+- Details, compact and icon views. Lists are virtualised: a folder with 50,000 entries scrolls smoothly.
+  Group by type, date, size or name; resizable columns; optional folder sizes.
+- Thumbnails for JPEG, PNG, GIF, WebP and BMP (EXIF-rotated, cached on disk). File icons are tinted by type.
+- Folders refresh themselves when something changes on disk.
 
-## How indexing works
+**Previews** (details pane, or Space for Quick Look)
+- Images with zoom and pan, video and audio, PDFs, syntax-highlighted code with line numbers, Markdown, JSON,
+  CSV tables, ZIP contents, and a hex view for anything else.
 
-1. Click **Index folder** and pick a folder (a whole drive works too).
-2. The server walks it with `walkdir` and upserts path, name, parent,
-   extension, size and mtime into SQLite (batched transactions, WAL mode).
-3. Search, extension statistics and folder summaries read from the index.
-4. Folder browsing always reads the filesystem directly, so new or deleted
-   files appear on refresh without waiting for a reindex.
+**File operations**
+- Copy, cut, paste, drag and drop (same drive moves, other drive copies, Ctrl forces copy), rename in place,
+  bulk rename with live preview, new folder/file, ZIP and extract, upload by dropping files or folders from the OS.
+- Everything slow runs as a background job with progress and cancel. Conflicts ask once: replace, skip or keep both.
+- Delete goes to the Recycle Bin/Trash. **Undo and redo** (`Ctrl+Z` / `Ctrl+Y`) cover rename, move, copy, create, delete
+  (restores from the Recycle Bin on Windows and Linux) and compress.
+- Colour labels and stars on any file or folder, searchable.
 
-New file extensions need no configuration: the extension list, filters and
-icon colors are derived from what has actually been indexed.
+**Search and analysis** (built on a SQLite index you choose to build)
+- `Ctrl+K` palette: files, folders you visit, and every command, fuzzy-matched. Prefix `>` for commands only.
+- Name search with relevance ranking, `-exclude`, `"exact phrases"`, and filters for type, size, date and label.
+- Search inside files (plain text or regex) without needing an index.
+- Storage analyzer: an interactive treemap of any folder. Duplicate finder (grouped by size, then confirmed
+  with SHA-256), largest files, empty folders.
+- Properties with MD5/SHA-1/SHA-256 checksums.
 
-## API
+Press `?` in the app for every keyboard shortcut.
 
-| Method | Route | Purpose |
-| --- | --- | --- |
-| GET | `/api/places` | Drives and quick-access folders |
-| GET | `/api/browse?path=` | List a folder |
-| GET | `/api/search` | Search (`q`, `ext`, `kind`, `minSize`, `maxSize`, `days`, `scope`, `sort`, `dir`) |
-| GET | `/api/extensions` | Extensions present in the index |
-| GET | `/api/stats?scope=` | Totals, extension breakdown, largest/recent files |
-| GET | `/api/roots` | Indexed locations |
-| POST | `/api/index` | Start indexing `{ "path": "..." }` |
-| GET | `/api/index/status` | Indexing progress |
-| POST | `/api/index/remove` | Remove a location from the index |
-| GET | `/api/file/meta?path=` | File metadata and MIME type |
-| GET | `/api/file/text?path=` | Text preview (first 2 MB) |
-| GET | `/api/file/raw?path=` | Raw file with Range support; `download=1` forces download |
-| POST | `/api/open` | Open a path with the OS default application |
-| POST | `/api/reveal` | Show a path in the OS file manager |
+## Layout
 
-## Security
+```
+src/
+  main.rs      router, request guard, embedded assets
+  common.rs    state, errors, path helpers, background job registry
+  browse.rs    listing, drives, autocomplete, folder tree, settings, labels
+  index.rs     SQLite schema, indexer, search, stats, live index patching
+  files.rs     raw streaming (Range/ETag), previews, thumbnails, hashes, upload, OS launchers
+  ops.rs       copy/move/delete/rename/zip/extract jobs, Recycle Bin restore
+  analyze.rs   folder sizes, usage, duplicates, empty folders, content search
+static/
+  index.html, css/, fonts/ (IBM Plex, bundled), vendor/preact.js (Preact + htm, ~13 KB)
+  js/lib/      api client, icons, highlighter, markdown, fuzzy match, helpers
+  js/state/    app + pane controllers, file operations, command registry and shortcuts
+  js/ui/       components
+```
 
-This is a personal, localhost-only tool. There is no authentication and the
-API can read any file the process can access — do not expose it to a network.
+There is no build step and no Node dependency. Edit a file in `static/` and refresh.
+
+## Safety
+
+The API only answers requests whose `Host` is this server (defeats DNS rebinding), and every
+state-changing request must carry an `X-Requested-With` header, which other websites cannot send
+cross-origin. Local HTML and SVG files are served with a `sandbox` CSP so a previewed page can never call the API.
+Archives are extracted with zip-slip protection, and moving a folder into itself is refused.
+
+## Data
+
+Settings, labels and the search index live in one SQLite file (`%LOCALAPPDATA%\file-explorer\index.db`
+on Windows, `~/.local/share/file-explorer/index.db` elsewhere). Thumbnails are cached beside it and pruned
+after 45 days. Deleting that folder resets the app; your files are never touched by it.

@@ -1,13 +1,15 @@
 [package]
 name = "file-explorer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+description = "A fast, local-only file explorer with a SQLite index and a no-build web UI"
 
 [dependencies]
 axum = "0.7"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
-tower-http = { version = "0.5", features = ["fs"] }
+futures-util = "0.3"
+tower-http = { version = "0.5", features = ["fs", "compression-gzip", "set-header"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.31", features = ["bundled"] }
@@ -15,6 +17,17 @@ walkdir = "2"
 sysinfo = "0.30"
 mime_guess = "2"
 percent-encoding = "2"
+trash = "5"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+sha1 = "0.10"
+md-5 = "0.10"
+regex = "1"
+rust-embed = "8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 
 [profile.release]
 opt-level = 2
+lto = "thin"
+codegen-units = 4
+strip = true

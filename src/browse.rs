@@ -1,0 +1,331 @@
+//! Folder listing, drives, path completion, folder tree, settings and labels.
+
+use crate::common::*;
+use crate::index;
+use axum::{
+    extract::{Query, State},
+    response::Json,
+};
+use rusqlite::params;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    fs,
+    path::Path,
+    time::UNIX_EPOCH,
+};
+
+#[derive(Deserialize)]
+pub struct PathQuery { pub path: Option<String> }
+
+fn required_path(q: &PathQuery) -> ApiResult<std::path::PathBuf> {
+    let raw = q.path.clone().unwrap_or_default();
+    if raw.trim().is_empty() {
+        return Err(ApiError::bad("path is required"));
+    }
+    Ok(norm_path(&raw))
+}
+
+fn io_err(prefix: &str, e: std::io::Error) -> ApiError {
+    let ApiError(status, msg) = ApiError::from(e);
+    ApiError(status, format!("{prefix}: {msg}"))
+}
+
+// ---------------------------------------------------------------------------
+// Places
+// ---------------------------------------------------------------------------
+
+pub async fn places() -> ApiResult<Json<Value>> {
+    blocking(|| {
+        let disks = sysinfo::Disks::new_with_refreshed_list();
+        let mut drives = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for d in disks.list() {
+            let mount = d.mount_point().to_string_lossy().to_string();
+            let fs = d.file_system().to_string_lossy().to_string();
+            if mount.is_empty() || !seen.insert(mount.clone()) { continue; }
+            if !cfg!(windows) {
+                let noisy = ["tmpfs", "devtmpfs", "squashfs", "ramfs", "proc", "sysfs", "cgroup", "cgroup2", "efivarfs"];
+                if noisy.contains(&fs.as_str()) || !Path::new(&mount).is_dir() { continue; }
+                if ["/proc", "/sys", "/dev", "/run", "/boot/efi", "/snap"].iter().any(|p| mount.starts_with(p)) { continue; }
+            }
+            let total = d.total_space();
+            if total == 0 { continue; }
+            let name = d.name().to_string_lossy().to_string();
+            drives.push(json!({
+                "name": if name.is_empty() { mount.clone() } else { name },
+                "mount": mount,
+                "fs": fs,
+                "kind": format!("{:?}", d.kind()),
+                "removable": d.is_removable(),
+                "total": total,
+                "free": d.available_space(),
+            }));
+        }
+        drives.sort_by(|a, b| a["mount"].as_str().cmp(&b["mount"].as_str()));
+
+        let mut quick = Vec::new();
+        let home = home_dir();
+        if let Some(home) = &home {
+            for (name, sub) in [
+                ("Home", ""), ("Desktop", "Desktop"), ("Documents", "Documents"), ("Downloads", "Downloads"),
+                ("Pictures", "Pictures"), ("Music", "Music"), ("Videos", "Videos"),
+            ] {
+                let p = if sub.is_empty() { home.clone() } else { home.join(sub) };
+                if p.is_dir() {
+                    quick.push(json!({ "name": name, "path": display_path(&p) }));
+                }
+            }
+        }
+        let platform = if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
+        Ok(Json(json!({
+            "drives": drives,
+            "places": quick,
+            "home": home.map(|h| display_path(&h)),
+            "platform": platform,
+            "sep": SEP.to_string(),
+        })))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Browse
+// ---------------------------------------------------------------------------
+
+/// Entries beyond this are not counted: the directory's own timestamp still changes.
+const SIG_CAP: usize = 20_000;
+
+fn dir_mtime_nanos(p: &Path) -> u128 {
+    fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn dir_signature(p: &Path) -> String {
+    let count = fs::read_dir(p).map(|rd| rd.take(SIG_CAP).count()).unwrap_or(0);
+    format!("{}-{count}", dir_mtime_nanos(p))
+}
+
+pub async fn browse(State(st): State<St>, Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
+    let p = required_path(&q)?;
+    blocking(move || {
+        let disp = display_path(&p);
+        let rd = fs::read_dir(&p).map_err(|e| io_err("Cannot open folder", e))?;
+
+        // Signature timestamp is taken before listing so a change during the read is not missed.
+        let mtime_before = dir_mtime_nanos(&p);
+        let mut raw_count = 0usize;
+        let mut entries: Vec<Entry> = Vec::new();
+        for item in rd.flatten() {
+            raw_count += 1;
+            let md = match item.metadata() { Ok(m) => m, Err(_) => continue };
+            let name = item.file_name().to_string_lossy().to_string();
+            if md.file_type().is_symlink() {
+                // Resolve the target so links to folders behave like folders.
+                match fs::metadata(item.path()) {
+                    Ok(target) => entries.push(entry_from_md(&item.path(), name, &target, true)),
+                    Err(_) => {
+                        let mut e = entry_from_md(&item.path(), name, &md, true);
+                        e.is_dir = false;
+                        entries.push(e);
+                    }
+                }
+            } else {
+                entries.push(entry_from_md(&item.path(), name, &md, false));
+            }
+        }
+
+        // Labels and stars live in SQLite, keyed by parent folder.
+        let mut indexed = false;
+        if let Ok(conn) = open_db(&st.db_path) {
+            indexed = index::is_indexed(&conn, &disp);
+            if let Ok(mut stmt) = conn.prepare("SELECT path_lower, color, star FROM labels WHERE parent_lower = ?1") {
+                let map: HashMap<String, (Option<String>, bool)> = stmt
+                    .query_map(params![key_of(&disp)], |r| {
+                        Ok((r.get::<_, String>(0)?, (r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)? != 0)))
+                    })
+                    .map(|rows| rows.filter_map(|r| r.ok()).collect())
+                    .unwrap_or_default();
+                if !map.is_empty() {
+                    for e in entries.iter_mut() {
+                        if let Some((color, star)) = map.get(&key_of(&e.path)) {
+                            e.label = color.clone();
+                            e.star = *star;
+                        }
+                    }
+                }
+            }
+        }
+
+        entries.sort_by(|a, b| {
+            b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        let folders = entries.iter().filter(|e| e.is_dir).count();
+        let files = entries.len() - folders;
+        let total_size: u64 = entries.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
+
+        Ok(Json(json!({
+            "name": file_name_of(&disp),
+            "parent": parent_of(&disp),
+            "sig": format!("{mtime_before}-{}", raw_count.min(SIG_CAP)),
+            "path": disp,
+            "indexed": indexed,
+            "entries": entries,
+            "folders": folders,
+            "files": files,
+            "totalSize": total_size,
+        })))
+    })
+    .await
+}
+
+/// Cheap change detector so open folders refresh themselves.
+pub async fn watch(Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
+    let p = required_path(&q)?;
+    blocking(move || {
+        if !p.is_dir() {
+            return Err(ApiError::not_found("Folder no longer exists"));
+        }
+        Ok(Json(json!({ "sig": dir_signature(&p) })))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Address bar completion and tree
+// ---------------------------------------------------------------------------
+
+pub async fn complete(Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
+    let raw = q.path.unwrap_or_default();
+    blocking(move || {
+        let t = raw.trim().trim_matches('"').to_string();
+        let split = t.rfind(['\\', '/']);
+        let Some(i) = split else { return Ok(Json(json!({ "items": [] }))) };
+        let (dir, prefix) = (&t[..=i], t[i + 1..].to_lowercase());
+        let Ok(rd) = fs::read_dir(norm_path(dir)) else { return Ok(Json(json!({ "items": [] }))) };
+        let mut items: Vec<(String, String)> = rd
+            .flatten()
+            .filter(|e| e.metadata().map(|m| m.is_dir()).unwrap_or(false) || fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false))
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.to_lowercase().starts_with(&prefix))
+            .map(|n| (format!("{dir}{n}"), n))
+            .collect();
+        items.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        let list: Vec<Value> = items.into_iter().take(12).map(|(p, n)| json!({ "name": n, "path": p })).collect();
+        Ok(Json(json!({ "items": list })))
+    })
+    .await
+}
+
+/// Child folders only, used by the sidebar tree and breadcrumb menus.
+pub async fn subdirs(Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
+    let p = required_path(&q)?;
+    blocking(move || {
+        let rd = fs::read_dir(&p).map_err(|e| io_err("Cannot open folder", e))?;
+        let mut dirs: Vec<Entry> = Vec::new();
+        for item in rd.flatten() {
+            let Ok(md) = fs::metadata(item.path()) else { continue };
+            if !md.is_dir() { continue; }
+            let name = item.file_name().to_string_lossy().to_string();
+            dirs.push(entry_from_md(&item.path(), name, &md, false));
+        }
+        dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        let list: Vec<Value> = dirs
+            .iter()
+            .take(2000)
+            .map(|d| {
+                // Peek one level down so the tree shows an arrow only when it is useful.
+                let has_children = fs::read_dir(&d.path)
+                    .map(|rd| rd.flatten().take(400).any(|e| fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false)))
+                    .unwrap_or(false);
+                json!({ "name": d.name, "path": d.path, "hidden": d.hidden, "hasChildren": has_children })
+            })
+            .collect();
+        Ok(Json(json!({ "dirs": list })))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Settings (one JSON document)
+// ---------------------------------------------------------------------------
+
+pub async fn get_settings(State(st): State<St>) -> ApiResult<Json<Value>> {
+    db(&st, |c| {
+        let raw: Option<String> = c
+            .query_row("SELECT value FROM kv WHERE key = 'settings'", [], |r| r.get(0))
+            .ok();
+        let v: Value = raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}));
+        Ok(Json(json!({ "settings": v })))
+    })
+    .await
+}
+
+pub async fn put_settings(State(st): State<St>, Json(v): Json<Value>) -> ApiResult<Json<Value>> {
+    let text = serde_json::to_string(&v).map_err(|e| ApiError::bad(e.to_string()))?;
+    if text.len() > 1_000_000 {
+        return Err(ApiError::bad("Settings are too large"));
+    }
+    db(&st, move |c| {
+        c.execute(
+            "INSERT INTO kv (key, value) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![text],
+        )?;
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Labels
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct LabelReq {
+    paths: Vec<String>,
+    /// `""` clears the colour label; omit to leave it unchanged.
+    color: Option<String>,
+    star: Option<bool>,
+}
+
+pub async fn set_labels(State(st): State<St>, Json(req): Json<LabelReq>) -> ApiResult<Json<Value>> {
+    if let Some(c) = &req.color {
+        if c.len() > 16 || !c.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+            return Err(ApiError::bad("Invalid label"));
+        }
+    }
+    db(&st, move |c| {
+        for path in &req.paths {
+            let p = display_path(&norm_path(path));
+            let key = key_of(&p);
+            let (cur_color, cur_star): (Option<String>, bool) = c
+                .query_row("SELECT color, star FROM labels WHERE path_lower = ?1", params![key], |r| {
+                    Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))
+                })
+                .unwrap_or((None, false));
+            let color = match &req.color {
+                Some(s) if s.is_empty() => None,
+                Some(s) => Some(s.clone()),
+                None => cur_color,
+            };
+            let star = req.star.unwrap_or(cur_star);
+            if color.is_none() && !star {
+                c.execute("DELETE FROM labels WHERE path_lower = ?1", params![key])?;
+            } else {
+                let parent = parent_of(&p).map(|x| key_of(&x)).unwrap_or_default();
+                c.execute(
+                    "INSERT INTO labels (path, path_lower, parent_lower, color, star) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(path_lower) DO UPDATE SET color = excluded.color, star = excluded.star",
+                    params![p, key, parent, color, star as i64],
+                )?;
+            }
+        }
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
+}

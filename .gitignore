@@ -1,5 +1,6 @@
-target/
-.file-explorer-data/
+/target
 *.db
-*.db-shm
 *.db-wal
+*.db-shm
+.DS_Store
+/file-explorer/

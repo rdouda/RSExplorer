@@ -1,0 +1,46 @@
+import { html, render, useEffect } from '/vendor/preact.js';
+import { app } from './state/app.js';
+import { handleKey } from './state/commands.js';
+import { useEmit } from './lib/store.js';
+import { Icon, FolderIcon } from './lib/icons.js';
+import { TabBar, Toolbar, CommandBar, StatusBar, Splitter } from './ui/shell.js';
+import { Sidebar } from './ui/sidebar.js';
+import { PaneHost } from './ui/panehost.js';
+import { Details } from './ui/details.js';
+import { ContextMenu, Toasts, DialogHost, TasksPanel } from './ui/overlays.js';
+import { Palette } from './ui/palette.js';
+import { QuickLook } from './ui/quicklook.js';
+
+function Root() {
+  useEmit(app, app.ready ? app.pane : null);
+  useEffect(() => {
+    window.addEventListener('keydown', handleKey);
+    const stop = (e) => { if (e.dataTransfer && (e.dataTransfer.types.includes('Files') || app.drag)) e.preventDefault(); };
+    window.addEventListener('dragover', stop);
+    window.addEventListener('drop', stop);
+    // Mouse back/forward buttons navigate history.
+    const mouse = (e) => { if (e.button === 3) { e.preventDefault(); app.pane.back(); } else if (e.button === 4) { e.preventDefault(); app.pane.forward(); } };
+    window.addEventListener('mouseup', mouse);
+    return () => { window.removeEventListener('keydown', handleKey); window.removeEventListener('dragover', stop); window.removeEventListener('drop', stop); window.removeEventListener('mouseup', mouse); };
+  }, []);
+  useEffect(() => { if (app.ready) document.title = `${app.pane.title} — Files`; });
+  if (!app.ready) return html`<div class="boot"><${FolderIcon} size=${44} /><span>Opening your files…</span></div>`;
+  const s = app.settings;
+  const showDet = s.detailsOpen && ['browse', 'search'].includes(app.pane.view);
+  return html`<div class="app" style=${{ '--side-w': `${s.sidebarW}px`, '--det-w': `${s.detailsW}px` }}>
+    <${TabBar} /><${Toolbar} /><${CommandBar} />
+    <div class=${'body' + (s.sidebarOpen ? '' : ' no-side') + (showDet ? '' : ' no-det')}>
+      ${s.sidebarOpen && html`<${Sidebar} /><${Splitter} kind="sidebar" />`}
+      <main class=${'panes' + (app.paneB ? ' two' : '')}>
+        <${PaneHost} pane=${app.tab.pane} key=${app.tab.id} />
+        ${app.paneB && html`<${PaneHost} pane=${app.paneB} key="b" />`}
+      </main>
+      ${showDet && html`<${Splitter} kind="details" /><${Details} />`}
+    </div>
+    <${StatusBar} />
+    <${ContextMenu} /><${Toasts} /><${DialogHost} /><${TasksPanel} /><${Palette} /><${QuickLook} />
+  </div>`;
+}
+
+render(html`<${Root} />`, document.getElementById('root'));
+app.init().catch((e) => { console.error(e); document.getElementById('root').textContent = `Failed to start: ${e.message}`; });

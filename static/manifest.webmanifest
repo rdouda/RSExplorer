@@ -1,0 +1,11 @@
+{
+  "name": "Files",
+  "short_name": "Files",
+  "description": "A fast local file explorer",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#13161c",
+  "theme_color": "#13161c",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

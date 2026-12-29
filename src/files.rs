@@ -1,0 +1,488 @@
+//! Reading file contents: raw streaming, previews, thumbnails, hashes, uploads and OS launchers.
+
+use crate::common::*;
+use crate::index;
+use axum::{
+    body::Body,
+    extract::{Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Json, Response},
+};
+use futures_util::TryStreamExt;
+use md5::Md5;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio_util::io::{ReaderStream, StreamReader};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileQuery {
+    path: String,
+    download: Option<u8>,
+    offset: Option<u64>,
+    len: Option<u64>,
+    size: Option<u32>,
+    max: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct PathReq { pub path: String }
+
+fn meta_of(path: &Path) -> ApiResult<fs::Metadata> {
+    fs::metadata(path).map_err(|e| ApiError::not_found(format!("File not found: {e}")))
+}
+
+// ---------------------------------------------------------------------------
+// Metadata
+// ---------------------------------------------------------------------------
+
+pub async fn file_meta(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
+    blocking(move || {
+        let path = norm_path(&q.path);
+        let lmd = fs::symlink_metadata(&path).map_err(|e| ApiError::not_found(format!("File not found: {e}")))?;
+        let md = fs::metadata(&path).unwrap_or_else(|_| lmd.clone());
+        let name = file_name_of(&q.path);
+        let e = entry_from_md(&path, name, &md, lmd.file_type().is_symlink());
+        let mime = if md.is_dir() { String::new() } else { mime_guess::from_path(&path).first_or_octet_stream().to_string() };
+        Ok(Json(json!({
+            "name": e.name, "path": e.path, "parent": parent_of(&e.path),
+            "isDir": e.is_dir, "size": e.size, "mtime": e.mtime, "ctime": e.ctime,
+            "atime": secs(md.accessed()),
+            "ext": e.ext, "mime": mime, "readonly": e.readonly, "hidden": e.hidden, "link": e.link,
+            "target": if e.link { fs::read_link(&path).ok().map(|t| t.to_string_lossy().to_string()) } else { None },
+        })))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Text and hex previews
+// ---------------------------------------------------------------------------
+
+fn decode_text(buf: &[u8]) -> (String, &'static str) {
+    if buf.starts_with(&[0xFF, 0xFE]) || buf.starts_with(&[0xFE, 0xFF]) {
+        let le = buf[0] == 0xFF;
+        let units: Vec<u16> = buf[2..]
+            .chunks_exact(2)
+            .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+            .collect();
+        return (String::from_utf16_lossy(&units), if le { "UTF-16 LE" } else { "UTF-16 BE" });
+    }
+    let body = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(buf);
+    (String::from_utf8_lossy(body).to_string(), "UTF-8")
+}
+
+pub async fn file_text(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
+    blocking(move || {
+        let max = q.max.unwrap_or(1024 * 1024).clamp(1024, 8 * 1024 * 1024);
+        let path = norm_path(&q.path);
+        let md = meta_of(&path)?;
+        if md.is_dir() { return Err(ApiError::bad("Path is a folder")); }
+        let take_n = md.len().min(max);
+        let mut buf = Vec::with_capacity(take_n as usize);
+        fs::File::open(&path)?.take(take_n).read_to_end(&mut buf)?;
+        let utf16 = buf.starts_with(&[0xFF, 0xFE]) || buf.starts_with(&[0xFE, 0xFF]);
+        let is_text = utf16 || !buf.iter().take(8192).any(|b| *b == 0);
+        let (content, encoding) = if is_text { decode_text(&buf) } else { (String::new(), "binary") };
+        Ok(Json(json!({
+            "isText": is_text, "content": content, "encoding": encoding,
+            "size": md.len(), "truncated": md.len() > max,
+        })))
+    })
+    .await
+}
+
+pub async fn file_hex(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
+    blocking(move || {
+        let path = norm_path(&q.path);
+        let md = meta_of(&path)?;
+        if md.is_dir() { return Err(ApiError::bad("Path is a folder")); }
+        let offset = q.offset.unwrap_or(0).min(md.len());
+        let len = q.len.unwrap_or(2048).clamp(16, 8192);
+        let mut f = fs::File::open(&path)?;
+        std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(offset))?;
+        let mut buf = Vec::new();
+        f.take(len).read_to_end(&mut buf)?;
+        let hex: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Json(json!({ "size": md.len(), "offset": offset, "hex": hex })))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Raw streaming (Range support, conditional requests)
+// ---------------------------------------------------------------------------
+
+fn needs_sandbox(mime: &str) -> bool {
+    matches!(
+        mime,
+        "text/html" | "application/xhtml+xml" | "image/svg+xml" | "text/xml" | "application/xml"
+    )
+}
+
+pub async fn serve_path(path: &Path, headers: &HeaderMap, force_download: bool, download_name: Option<String>) -> Response {
+    let md = match tokio::fs::metadata(path).await {
+        Ok(m) => m,
+        Err(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
+    };
+    if md.is_dir() {
+        return (StatusCode::BAD_REQUEST, "path is a folder").into_response();
+    }
+    let size = md.len();
+    let mime = mime_guess::from_path(path).first_or_octet_stream().to_string();
+    let fname = download_name
+        .or_else(|| path.file_name().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    let encoded = utf8_percent_encode(&fname, NON_ALPHANUMERIC).to_string();
+    let disposition = if force_download { "attachment" } else { "inline" };
+    let mtime_ns = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    let etag = format!("W/\"{size:x}-{mtime_ns:x}\"");
+
+    let has_range = headers.contains_key(header::RANGE);
+    if !has_range {
+        if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|h| h.to_str().ok()) {
+            if inm.split(',').any(|t| t.trim() == etag) {
+                return Response::builder()
+                    .status(StatusCode::NOT_MODIFIED)
+                    .header(header::ETAG, &etag)
+                    .body(Body::empty())
+                    .unwrap();
+            }
+        }
+    }
+
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(f) => f,
+        Err(e) => {
+            let status = if e.kind() == std::io::ErrorKind::PermissionDenied { StatusCode::FORBIDDEN } else { StatusCode::NOT_FOUND };
+            return (status, e.to_string()).into_response();
+        }
+    };
+
+    // bytes=a-b, bytes=a-, bytes=-n
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("bytes="))
+        .and_then(|h| h.split(',').next())
+        .and_then(|h| {
+            let (a, b) = h.split_once('-')?;
+            let (start, end) = if a.trim().is_empty() {
+                let n: u64 = b.trim().parse().ok()?;
+                (size.saturating_sub(n), size.saturating_sub(1))
+            } else {
+                let start: u64 = a.trim().parse().ok()?;
+                let end: u64 = if b.trim().is_empty() { size.saturating_sub(1) } else { b.trim().parse().ok()? };
+                (start, end.min(size.saturating_sub(1)))
+            };
+            if start > end || start >= size { None } else { Some((start, end)) }
+        });
+
+    let mut builder = Response::builder()
+        .header(header::CONTENT_TYPE, &mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, &etag)
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-content-type-options", "nosniff");
+    if needs_sandbox(&mime) {
+        // Local HTML/SVG must never run with access to this app's API.
+        builder = builder.header("content-security-policy", "sandbox");
+    }
+    if let Ok(hv) = HeaderValue::from_str(&format!("{disposition}; filename*=UTF-8''{encoded}")) {
+        builder = builder.header(header::CONTENT_DISPOSITION, hv);
+    }
+
+    let (status, len) = match range {
+        Some((start, end)) => {
+            if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                return (StatusCode::INTERNAL_SERVER_ERROR, "seek failed").into_response();
+            }
+            builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+            (StatusCode::PARTIAL_CONTENT, end - start + 1)
+        }
+        None => (StatusCode::OK, size),
+    };
+    builder
+        .status(status)
+        .header(header::CONTENT_LENGTH, len)
+        .body(Body::from_stream(ReaderStream::new(file.take(len))))
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "response failed").into_response())
+}
+
+pub async fn file_raw(Query(q): Query<FileQuery>, headers: HeaderMap) -> Response {
+    serve_path(&norm_path(&q.path), &headers, q.download.unwrap_or(0) == 1, None).await
+}
+
+#[derive(Deserialize)]
+pub struct TmpQuery { name: String, as_name: Option<String> }
+
+/// Serves a finished ZIP built by a background job from the app's temp folder.
+pub async fn tmp_download(State(st): State<St>, Query(q): Query<TmpQuery>, headers: HeaderMap) -> Response {
+    if q.name.is_empty() || !q.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') {
+        return (StatusCode::BAD_REQUEST, "bad name").into_response();
+    }
+    serve_path(&st.data_dir.join("tmp").join(&q.name), &headers, true, q.as_name).await
+}
+
+// ---------------------------------------------------------------------------
+// Thumbnails
+// ---------------------------------------------------------------------------
+
+fn hex_of(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+
+fn make_thumb(src: &Path, cache: &Path, size: u32) -> Result<(Vec<u8>, &'static str), String> {
+    use image::{DynamicImage, ImageDecoder, ImageReader};
+    let reader = ImageReader::open(src).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    img.apply_orientation(orientation);
+    let thumb = img.thumbnail(size, size);
+    let mut out = Vec::new();
+    let mime = if thumb.color().has_alpha() {
+        thumb.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        "image/png"
+    } else {
+        let rgb = thumb.to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82)
+            .encode_image(&rgb)
+            .map_err(|e| e.to_string())?;
+        "image/jpeg"
+    };
+    if let Some(dir) = cache.parent() { let _ = fs::create_dir_all(dir); }
+    let _ = fs::write(cache, &out);
+    Ok((out, mime))
+}
+
+pub async fn thumb(State(st): State<St>, Query(q): Query<FileQuery>) -> Response {
+    let _permit = match st.thumb_gate.acquire().await {
+        Ok(p) => p,
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let size = q.size.unwrap_or(256).clamp(64, 1024);
+    let path = norm_path(&q.path);
+    let data_dir = st.data_dir.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, &'static str), (StatusCode, String)> {
+        let md = fs::metadata(&path).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+        if md.is_dir() || md.len() > 120 * 1024 * 1024 {
+            return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "not previewable".into()));
+        }
+        let key = {
+            let mut h = Sha1::new();
+            h.update(key_of(&display_path(&path)).as_bytes());
+            h.update(mtime_secs(&md).to_le_bytes());
+            h.update(md.len().to_le_bytes());
+            h.update(size.to_le_bytes());
+            hex_of(&h.finalize())
+        };
+        let base = data_dir.join("thumbs").join(&key[..2]);
+        for (ext, mime) in [("jpg", "image/jpeg"), ("png", "image/png")] {
+            let cached = base.join(format!("{key}.{ext}"));
+            if let Ok(bytes) = fs::read(&cached) { return Ok((bytes, mime)); }
+        }
+        // The cache file name only fixes the extension after we know the output type.
+        let (bytes, mime) = make_thumb(&path, &base.join(format!("{key}.tmp")), size)
+            .map_err(|e| (StatusCode::UNSUPPORTED_MEDIA_TYPE, e))?;
+        let final_name = base.join(format!("{key}.{}", if mime == "image/png" { "png" } else { "jpg" }));
+        let _ = fs::rename(base.join(format!("{key}.tmp")), final_name);
+        Ok((bytes, mime))
+    })
+    .await;
+
+    match result {
+        Ok(Ok((bytes, mime))) => Response::builder()
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+            .body(Body::from(bytes))
+            .unwrap(),
+        Ok(Err((status, msg))) => (status, msg).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Archives and checksums
+// ---------------------------------------------------------------------------
+
+pub async fn archive_list(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
+    blocking(move || {
+        let path = norm_path(&q.path);
+        let file = fs::File::open(&path)?;
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| ApiError::bad(format!("Not a readable ZIP archive: {e}")))?;
+        let total = zip.len();
+        let mut entries = Vec::new();
+        for i in 0..total.min(3000) {
+            if let Ok(f) = zip.by_index_raw(i) {
+                entries.push(json!({
+                    "name": f.name(), "size": f.size(), "packed": f.compressed_size(), "isDir": f.is_dir(),
+                }));
+            }
+        }
+        Ok(Json(json!({ "entries": entries, "total": total, "truncated": total > 3000 })))
+    })
+    .await
+}
+
+pub async fn file_hash(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
+    blocking(move || {
+        let path = norm_path(&q.path);
+        let md = meta_of(&path)?;
+        if md.is_dir() { return Err(ApiError::bad("Folders cannot be hashed")); }
+        let mut f = fs::File::open(&path)?;
+        let (mut m, mut s1, mut s256) = (Md5::new(), Sha1::new(), Sha256::new());
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 { break; }
+            m.update(&buf[..n]);
+            s1.update(&buf[..n]);
+            s256.update(&buf[..n]);
+        }
+        Ok(Json(json!({
+            "md5": hex_of(&m.finalize()), "sha1": hex_of(&s1.finalize()), "sha256": hex_of(&s256.finalize()),
+            "size": md.len(),
+        })))
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Upload (streamed straight to disk)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct UploadQuery { path: String, name: String, conflict: Option<String> }
+
+pub async fn upload(State(st): State<St>, Query(q): Query<UploadQuery>, body: Body) -> ApiResult<Json<Value>> {
+    validate_name(&q.name)?;
+    let dir = norm_path(&q.path);
+    if !dir.is_dir() { return Err(ApiError::bad("Destination folder does not exist")); }
+    let target = match q.conflict.as_deref() {
+        Some("replace") => dir.join(&q.name),
+        Some("skip") if dir.join(&q.name).exists() => return Ok(Json(json!({ "skipped": true }))),
+        Some("skip") => dir.join(&q.name),
+        _ => unique_path(&dir, &q.name),
+    };
+    let tmp = dir.join(format!(".{}.part", q.name));
+    let stream = body.into_data_stream().map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e));
+    let mut reader = StreamReader::new(stream);
+    let mut file = tokio::fs::File::create(&tmp).await?;
+    let copied = tokio::io::copy(&mut reader, &mut file).await;
+    drop(file);
+    if let Err(e) = copied {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e.into());
+    }
+    if target.exists() { let _ = tokio::fs::remove_file(&target).await; }
+    tokio::fs::rename(&tmp, &target).await?;
+
+    let t2 = target.clone();
+    let _ = db(&st, move |c| { index::patch_upsert_tree(c, &t2); Ok(()) }).await;
+    Ok(Json(json!({ "ok": true, "path": display_path(&target) })))
+}
+
+// ---------------------------------------------------------------------------
+// OS integration
+// ---------------------------------------------------------------------------
+
+fn open_in_os(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    { std::process::Command::new("explorer").arg(path).spawn()?; }
+    #[cfg(target_os = "macos")]
+    { std::process::Command::new("open").arg(path).spawn()?; }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    { std::process::Command::new("xdg-open").arg(path).spawn()?; }
+    Ok(())
+}
+
+fn reveal_in_os(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", display_path(path)))
+            .spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    { std::process::Command::new("open").arg("-R").arg(path).spawn()?; }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let parent = path.parent().unwrap_or(path);
+        std::process::Command::new("xdg-open").arg(parent).spawn()?;
+    }
+    Ok(())
+}
+
+fn terminal_here(dir: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        if std::process::Command::new("wt.exe").arg("-d").arg(dir).spawn().is_ok() { return Ok(()); }
+        std::process::Command::new("cmd").args(["/C", "start", "cmd.exe"]).current_dir(dir).spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    { std::process::Command::new("open").args(["-a", "Terminal"]).arg(dir).spawn()?; }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for bin in ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"] {
+            if std::process::Command::new(bin).current_dir(dir).spawn().is_ok() { return Ok(()); }
+        }
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no terminal emulator found"));
+    }
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
+fn code_here(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .raw_arg(format!("/C code \"{}\"", display_path(path)))
+            .spawn()?;
+    }
+    #[cfg(not(windows))]
+    { std::process::Command::new("code").arg(path).spawn()?; }
+    Ok(())
+}
+
+fn existing(path: &str) -> ApiResult<PathBuf> {
+    let p = norm_path(path);
+    if !p.exists() { return Err(ApiError::not_found("Path does not exist")); }
+    Ok(p)
+}
+
+pub async fn open_path(Json(req): Json<PathReq>) -> ApiResult<Json<Value>> {
+    let p = existing(&req.path)?;
+    open_in_os(&p).map_err(|e| ApiError::internal(format!("Could not open: {e}")))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn reveal_path(Json(req): Json<PathReq>) -> ApiResult<Json<Value>> {
+    let p = existing(&req.path)?;
+    reveal_in_os(&p).map_err(|e| ApiError::internal(format!("Could not reveal: {e}")))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct LaunchReq { path: String, kind: String }
+
+pub async fn launch(Json(req): Json<LaunchReq>) -> ApiResult<Json<Value>> {
+    let p = existing(&req.path)?;
+    let dir = if p.is_dir() { p.clone() } else { p.parent().map(|x| x.to_path_buf()).unwrap_or(p.clone()) };
+    match req.kind.as_str() {
+        "terminal" => terminal_here(&dir).map_err(|e| ApiError::internal(format!("Could not open a terminal: {e}")))?,
+        "code" => code_here(&p).map_err(|e| ApiError::internal(format!("Could not start VS Code (is `code` on PATH?): {e}")))?,
+        _ => return Err(ApiError::bad("Unknown launcher")),
+    }
+    Ok(Json(json!({ "ok": true })))
+}
