@@ -228,7 +228,7 @@ function Settings({ close }) {
           <textarea class="fld" rows="3" spellcheck="false" value=${ign} onInput=${(e) => setIgn(e.currentTarget.value)} onBlur=${saveIgnore} placeholder="node_modules\n.git"></textarea>
           <${Switch} label="Skip names starting with a dot" on=${s.indexSkipHidden} onChange=${(v) => app.setSettings({ indexSkipHidden: v })} />`}
         ${tab === 'about' && html`
-          <div class="about"><${FolderIcon} size=${56} /><div><b>Files</b><span>A fast local file explorer — Rust server, Preact UI, SQLite index.</span></div></div>
+          <div class="about"><${FolderIcon} size=${56} /><div><b>RSExplorer</b><span>A fast local file explorer — Rust server, Preact UI, SQLite index.</span></div></div>
           <p class="set-p">Everything runs on your machine, bound to 127.0.0.1. Changes you make here are saved in the app’s database.</p>
           <button class="btn" onClick=${() => { close(null); setTimeout(() => app.custom((c) => ShortcutsDialog({ close: c }), { width: 640 }), 0); }}><${Icon} n="keyboard" /> Keyboard shortcuts</button>`}
       </div>

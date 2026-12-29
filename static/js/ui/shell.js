@@ -31,7 +31,7 @@ function TabBar() {
     ]);
   };
   return html`<header class="tabbar">
-    <div class="brand" title="Files"><${FolderIcon} size=${20} /><b>Files</b></div>
+    <div class="brand" title="RSExplorer"><${FolderIcon} size=${20} /><b>RSExplorer</b></div>
     <div class="tabs" role="tablist">
       ${app.tabs.map((t) => {
         const p = t.pane;
@@ -255,7 +255,7 @@ function StatusBar() {
     <div class="st-right">
       ${cb && html`<span class="st-chip" title=${cb.paths.join('\n')}><${Icon} n=${cb.mode === 'cut' ? 'cut' : 'copy'} size=${12} />${plural(cb.paths.length, 'item')} ${cb.mode === 'cut' ? 'cut' : 'copied'}</span>`}
       ${drive && html`<span class="st-chip" title=${`${drive.mount} — ${fmtBytes(drive.free)} free of ${fmtBytes(drive.total)}`}><${Icon} n="drive" size=${12} />${fmtBytes(drive.free)} free</span>`}
-      ${st?.running ? html`<button class="st-btn" title="Indexing — click to cancel" onClick=${() => app.ops && fetch('/api/index/cancel', { method: 'POST', headers: { 'X-Requested-With': 'file-explorer' } })}><span class="spin"></span>Indexing ${st.scanned.toLocaleString()} items</button>`
+      ${st?.running ? html`<button class="st-btn" title="Indexing — click to cancel" onClick=${() => app.ops && fetch('/api/index/cancel', { method: 'POST', headers: { 'X-Requested-With': 'rsexplorer' } })}><span class="spin"></span>Indexing ${st.scanned.toLocaleString()} items</button>`
         : app.roots.length ? html`<button class="st-btn" onClick=${() => pane.showView('overview')} title="Open the index overview"><${Icon} n="database" size=${12} />${plural(app.roots.reduce((n, r) => n + r.fileCount, 0), 'file')} indexed</button>`
         : html`<button class="st-btn" onClick=${() => pane.view === 'browse' && app.startIndex([pane.path])} title="Index the current folder to enable fast search"><${Icon} n="database" size=${12} />Not indexed</button>`}
       <button class=${cls('st-btn', jobs.length && 'busy')} onClick=${() => { app.tasksOpen = !app.tasksOpen; app.emit(); }} title="Background tasks">

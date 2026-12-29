@@ -4,7 +4,7 @@ export class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status; }
 }
 
-const HEADERS = { 'X-Requested-With': 'file-explorer' };
+const HEADERS = { 'X-Requested-With': 'rsexplorer' };
 
 export async function api(url, opts = {}) {
   const res = await fetch(url, { ...opts, headers: { ...HEADERS, ...(opts.headers || {}) } });
@@ -42,7 +42,7 @@ export function uploadFile(file, dir, { conflict = 'keep', onProgress, signal, n
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', `/api/upload?path=${enc(dir)}&name=${enc(name || file.name)}&conflict=${conflict}`);
-    xhr.setRequestHeader('X-Requested-With', 'file-explorer');
+    xhr.setRequestHeader('X-Requested-With', 'rsexplorer');
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total); };
     xhr.onload = () => {
       let data = {};

@@ -23,7 +23,7 @@ function Root() {
     window.addEventListener('mouseup', mouse);
     return () => { window.removeEventListener('keydown', handleKey); window.removeEventListener('dragover', stop); window.removeEventListener('drop', stop); window.removeEventListener('mouseup', mouse); };
   }, []);
-  useEffect(() => { if (app.ready) document.title = `${app.pane.title} — Files`; });
+  useEffect(() => { if (app.ready) document.title = `${app.pane.title} — RSExplorer`; });
   if (!app.ready) return html`<div class="boot"><${FolderIcon} size=${44} /><span>Opening your files…</span></div>`;
   const s = app.settings;
   const showDet = s.detailsOpen && ['browse', 'search'].includes(app.pane.view);

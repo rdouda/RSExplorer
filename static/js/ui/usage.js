@@ -76,7 +76,7 @@ export function UsageView({ pane }) {
     if (!it.path) return;
     app.showMenu(ev.clientX, ev.clientY, [
       it.isDir ? { label: 'Drill into folder', icon: 'pie', onClick: () => drill(it) } : null,
-      { label: it.isDir ? 'Open in Files' : 'Show in folder', icon: 'folder', onClick: () => (it.isDir ? app.go(it.path) : app.go(parentPath(it.path), { select: it.path })) },
+      { label: it.isDir ? 'Open in RSExplorer' : 'Show in folder', icon: 'folder', onClick: () => (it.isDir ? app.go(it.path) : app.go(parentPath(it.path), { select: it.path })) },
       { label: 'Copy path', icon: 'link', onClick: () => app.ops.copyPath([it]) },
       { type: 'sep' },
       { label: `Move to ${app.ops.trashName}`, icon: 'trash', danger: true, onClick: async () => { await app.ops.remove([it.path]); pane.showView('usage', false, path); setData(null); get('/api/analyze/usage', { path }).then(setData); } },
@@ -93,7 +93,7 @@ export function UsageView({ pane }) {
         ${segs.map((s, i) => html`<span key=${s.path}><${Icon} n="chevR" size=${12} class="sep" /><button class=${cls('crumb', i === segs.length - 1 && 'last')} onClick=${() => pane.showView('usage', true, s.path)}>${s.label}</button></span>`)}</div>
       <div class="us-sum">${data ? html`<b>${fmtBytes(data.total)}</b><span>${plural(data.items.length, 'item')}</span>
         <span class=${cls('badge', data.source === 'index' && 'ok')} title=${data.source === 'index' ? 'Sizes come from the search index and are instant' : 'This folder is not indexed, so it was scanned live'}>${data.source === 'index' ? 'From index' : 'Scanned live'}</span>` : null}
-        <button class="btn sm" onClick=${() => app.go(path)}><${Icon} n="folder" size=${14} /> Open in Files</button></div>
+        <button class="btn sm" onClick=${() => app.go(path)}><${Icon} n="folder" size=${14} /> Open in RSExplorer</button></div>
     </header>
     ${data?.partial && html`<div class="us-warn"><${Icon} n="alert" size=${14} /> Some folders were too big to finish measuring. <button class="link" onClick=${() => app.startIndex([path])}>Index this folder</button> for exact, instant results.</div>`}
     <div class="us-body">

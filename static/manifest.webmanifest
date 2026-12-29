@@ -1,6 +1,6 @@
 {
-  "name": "Files",
-  "short_name": "Files",
+  "name": "RSExplorer",
+  "short_name": "RSExplorer",
   "description": "A fast local file explorer",
   "start_url": "/",
   "scope": "/",

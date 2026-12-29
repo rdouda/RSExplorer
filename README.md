@@ -1,4 +1,4 @@
-# Files
+# RSExplorer
 
 A fast, local file explorer for Windows, macOS and Linux. A small Rust server does the
 filesystem work; the interface is a no-build Preact app that runs in your browser (or as an
@@ -10,7 +10,7 @@ cargo run --release -- --open  # …and open the browser for you
 PORT=9000 cargo run --release  # use another port
 ```
 
-A release build embeds the whole UI into the executable, so `target/release/file-explorer`
+A release build embeds the whole UI into the executable, so `target/release/rsexplorer`
 (`.exe` on Windows) is a single file you can copy anywhere. Debug builds read `static/`
 from disk, so UI edits show up on refresh without recompiling.
 
@@ -78,6 +78,6 @@ Archives are extracted with zip-slip protection, and moving a folder into itself
 
 ## Data
 
-Settings, labels and the search index live in one SQLite file (`%LOCALAPPDATA%\file-explorer\index.db`
-on Windows, `~/.local/share/file-explorer/index.db` elsewhere). Thumbnails are cached beside it and pruned
+Settings, labels and the search index live in one SQLite file (`%LOCALAPPDATA%\rsexplorer\index.db`
+on Windows, `~/.local/share/rsexplorer/index.db` elsewhere). Thumbnails are cached beside it and pruned
 after 45 days. Deleting that folder resets the app; your files are never touched by it.

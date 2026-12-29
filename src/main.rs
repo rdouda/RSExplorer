@@ -1,4 +1,4 @@
-//! Files — a fast, local-only file explorer.
+//! RSExplorer — a fast, local-only file explorer.
 //!
 //! Axum serves a small JSON API plus the web UI. The UI is embedded into the binary
 //! for release builds (and read live from `static/` in debug builds).
@@ -83,7 +83,7 @@ async fn guard(State(port): State<u16>, req: Request, next: Next) -> Response {
     }
     let safe_method = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     if !safe_method && req.uri().path().starts_with("/api") {
-        let ok = req.headers().get("x-requested-with").map_or(false, |v| v == "file-explorer");
+        let ok = req.headers().get("x-requested-with").map_or(false, |v| v == "rsexplorer");
         if !ok {
             return (StatusCode::FORBIDDEN, "Missing X-Requested-With header").into_response();
         }
@@ -96,16 +96,21 @@ async fn guard(State(port): State<u16>, req: Request, next: Next) -> Response {
 // ---------------------------------------------------------------------------
 
 fn data_dir() -> PathBuf {
-    if let Some(base) = std::env::var_os("LOCALAPPDATA") { return PathBuf::from(base).join("file-explorer"); }
-    if let Some(base) = std::env::var_os("XDG_DATA_HOME") { return PathBuf::from(base).join("file-explorer"); }
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") { return PathBuf::from(base).join("rsexplorer"); }
+    if let Some(base) = std::env::var_os("XDG_DATA_HOME") { return PathBuf::from(base).join("rsexplorer"); }
     if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".local").join("share").join("file-explorer");
+        return PathBuf::from(home).join(".local").join("share").join("rsexplorer");
     }
-    PathBuf::from(".file-explorer-data")
+    PathBuf::from(".rsexplorer-data")
 }
 
 fn init_state() -> Result<AppState, String> {
     let dir = data_dir();
+    // Carry over the index and settings saved under the project's old name.
+    let old = dir.with_file_name("file-explorer");
+    if !dir.exists() && old.is_dir() {
+        let _ = std::fs::rename(&old, &dir);
+    }
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let _ = std::fs::create_dir_all(dir.join("thumbs"));
     let _ = std::fs::create_dir_all(dir.join("tmp"));
@@ -230,7 +235,7 @@ async fn main() {
         }
     };
     let url = format!("http://{addr}");
-    println!("Files is running at {url}");
+    println!("RSExplorer is running at {url}");
     if std::env::args().any(|a| a == "--open") { open_browser(&url); }
     axum::serve(listener, app).await.unwrap();
 }
