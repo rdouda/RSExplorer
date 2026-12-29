@@ -61,7 +61,7 @@ function OneDetail({ e, pane }) {
     <${LabelPicker} entries=${[e]} />
     <div class="dt-actions">
       <button class="btn sm" onClick=${() => app.ops.open(e)}><${Icon} n="external" size=${14} />Open</button>
-      ${!e.isDir && html`<a class="btn sm" href=${rawUrl(e.path, true)} download><${Icon} n="download" size=${14} />Download</a>`}
+      ${!e.isDir && html`<button class="btn sm" onClick=${() => runCommand('openWith')}><${Icon} n="app" size=${14} />Open with</button>`}
       <button class="btn sm" onClick=${() => runCommand('properties')}><${Icon} n="info" size=${14} />Properties</button>
     </div>
     <dl class="dt">
@@ -98,14 +98,13 @@ function ManyDetail({ entries, pane }) {
 
 function FolderSummary({ pane }) {
   const [sz, setSz] = useState(null);
-  const [busy, setBusy] = useState(false);
   const d = pane.data;
-  useEffect(() => { setSz(null); if (pane.view === 'browse' && app.isIndexed(pane.path)) measure(); }, [pane.path]);
-  async function measure() {
-    setBusy(true);
-    try { setSz(await get('/api/analyze/size', { path: pane.path })); } catch (_) { /* ignore */ }
-    setBusy(false);
-  }
+  useEffect(() => {
+    let dead = false;
+    setSz(null);
+    if (pane.view === 'browse') get('/api/analyze/size', { path: pane.path }).then((r) => !dead && setSz(r)).catch(() => {});
+    return () => { dead = true; };
+  }, [pane.path]);
   if (pane.view !== 'browse' || !d) {
     return html`<div class="dt-empty"><${Icon} n="panelR" size=${26} /><p>${pane.view === 'home' ? 'Pick a drive or folder to start.' : 'Select a file to see its details here.'}</p></div>`;
   }
@@ -117,9 +116,8 @@ function FolderSummary({ pane }) {
     <dl class="dt">
       <${Row} k="Contains">${plural(d.folders, 'folder')}, ${plural(d.files, 'file')}<//>
       <${Row} k="Files total">${fmtBytes(d.totalSize)}<//>
-      <${Row} k="With subfolders">${sz ? html`${fmtBytes(sz.size)}<small> ${plural(sz.files, 'file')}${sz.partial ? ', so far' : ''}</small>` : busy ? html`<span class="spin sm"></span> Measuring…` : html`<button class="link" onClick=${measure}>Calculate</button>`}<//>
+      <${Row} k="With subfolders">${sz ? html`${fmtBytes(sz.size)}<small> ${plural(sz.files, 'file')}${sz.partial ? ', so far' : ''}</small>` : html`<span class="spin sm"></span>`}<//>
       ${drive && html`<${Row} k="Drive"><div class=${cls('bar', pct > 90 && 'full')}><i style=${{ width: `${pct}%` }}></i></div><small>${fmtBytes(drive.free)} free of ${fmtBytes(drive.total)}</small><//>`}
-      <${Row} k="Indexed">${app.isIndexed(pane.path) ? 'Yes — searchable instantly' : html`No <button class="link" onClick=${() => app.startIndex([pane.path])}>Index this folder</button>`}<//>
     </dl>
     <h5>By type</h5><${Breakdown} items=${pane.items} />
     <div class="dt-actions wrap">

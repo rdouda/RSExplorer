@@ -1,5 +1,7 @@
-import { post, uploadFile, tmpUrl } from '../lib/api.js';
-import { baseName, copyText, downloadUrl, parentPath, plural, samePath, uid, volumeOf } from '../lib/util.js';
+import { get, post, uploadFile } from '../lib/api.js';
+import { askDropPaths } from '../lib/native.js';
+import { previewKind } from '../lib/icons.js';
+import { baseName, copyText, parentPath, plural, samePath, uid, volumeOf } from '../lib/util.js';
 
 const names = (paths) => (paths.length === 1 ? `“${baseName(paths[0])}”` : plural(paths.length, 'item'));
 
@@ -39,7 +41,6 @@ export class Ops {
   async afterChange(dirs = []) {
     const a = this.app;
     await Promise.all(a.visiblePanes().map((p) => p.reload()));
-    a.refreshRoots();
     if (dirs.length) [...new Set(dirs)].forEach((d) => a.invalidateTree(d)); else a.invalidateTree();
     a.emit();
   }
@@ -49,24 +50,43 @@ export class Ops {
   copy(paths) {
     if (!paths.length) return;
     this.app.clipboard = { mode: 'copy', paths: [...paths] };
+    this._share(paths, false);
     this.app.toast(`Copied ${names(paths)}`);
     this.app.emit();
   }
   cut(paths) {
     if (!paths.length) return;
     this.app.clipboard = { mode: 'cut', paths: [...paths] };
+    this._share(paths, true);
     this.app.toast(`Cut ${names(paths)}`);
     this.app.emit();
   }
   async paste(pane = this.app.pane) {
-    const a = this.app, cb = a.clipboard;
-    if (!cb) return a.toast('Nothing to paste');
     const dest = pane.cwd;
-    if (!dest || pane.view !== 'browse') return a.toast('Open a folder to paste into');
+    if (!dest || pane.view !== 'browse') return this.app.toast('Open a folder to paste into');
+    return this.pasteInto(dest, pane);
+  }
+  /** Pastes what is on the Windows clipboard: files from any program, or a copied picture. */
+  async pasteInto(dest, pane = null) {
+    const a = this.app;
+    let cb = a.clipboard;
+    try {
+      const c = await get('/api/clipboard');
+      if (c.kind === 'files') cb = { mode: c.cut ? 'cut' : 'copy', paths: c.paths };
+      else if (c.kind === 'image') {
+        const r = await post('/api/clipboard/save', { path: dest });
+        this.pushUndo({ label: 'paste picture', undo: () => this._silentDelete([r.path]), redo: () => this.pasteInto(dest) });
+        await this.afterChange([dest]);
+        if (pane) { pane.selectOnly([r.path], true); pane.startRename(r.path); }
+        return;
+      } else cb = null;
+    } catch (_) { /* not on Windows: use our own */ }
+    if (!cb) { a.clipboard = null; a.emit(); return a.toast('There are no files on the clipboard'); }
     const move = cb.mode === 'cut';
     await this.transfer(cb.paths, dest, { move });
-    if (move) { a.clipboard = null; a.emit(); }
+    if (move) { a.clipboard = null; this._share([], false); a.emit(); }
   }
+  _share(paths, cut) { post('/api/clipboard', { paths, cut }).catch(() => {}); }
   isCut(path) { const cb = this.app.clipboard; return !!cb && cb.mode === 'cut' && cb.paths.includes(path); }
 
   /* --------------------------------- transfer ------------------------------- */
@@ -129,8 +149,23 @@ export class Ops {
     await this.transfer(paths, dest, { move });
   }
 
+  /** Files dragged in from another program. Copies, like a USB stick would; Shift moves. */
+  dropFiles(e, dir) {
+    const files = [...e.dataTransfer.files];
+    this._drop = { files, dt: e.dataTransfer, move: e.shiftKey };
+    if (files.length && askDropPaths(dir, files)) return;
+    this.uploadDrop(e.dataTransfer, dir);
+  }
+  droppedFrom(dir, paths) {
+    const d = this._drop; this._drop = null;
+    if (paths.length) return this.transfer(paths, dir, { move: !!d?.move });
+    // Dragged out of a web page: there is no file yet, only its contents.
+    if (d?.files.length) this.uploadFiles(d.files, dir);
+  }
+
   /* ---------------------------------- delete -------------------------------- */
 
+  /** Resolves with the paths that are really gone. */
   async remove(paths, { permanent = false } = {}) {
     const a = this.app;
     if (!paths.length) return;
@@ -149,7 +184,7 @@ export class Ops {
       const deleted = result.deleted || [];
       if (job.error) a.toast(job.error, { kind: 'error' });
       await this.afterChange(paths.map(parentPath));
-      if (!deleted.length) return;
+      if (!deleted.length) return [];
       a.toast(permanent ? `Deleted ${names(deleted)}` : `Moved ${names(deleted)} to the ${this.trashName}`, {
         kind: 'ok', action: permanent ? null : { label: 'Undo', run: () => this.undo() },
       });
@@ -160,6 +195,7 @@ export class Ops {
           redo: () => this._silentDelete(deleted),
         });
       }
+      return deleted;
     } catch (e) { a.toast(e.message, { kind: 'error' }); }
   }
 
@@ -194,7 +230,7 @@ export class Ops {
         redo: () => post(kind === 'folder' ? '/api/fs/new-folder' : '/api/fs/new-file', { path: dir, name: baseName(r.path) }),
       });
       await pane.reload();
-      a.refreshRoots(); a.invalidateTree(dir);
+      a.invalidateTree(dir);
       pane.selectOnly([r.path], true);
       pane.startRename(r.path);
     } catch (e) { a.toast(e.message, { kind: 'error' }); }
@@ -204,16 +240,13 @@ export class Ops {
 
   /* ---------------------------------- archives ------------------------------ */
 
-  async zip(paths, { download = false, name } = {}) {
+  async zip(paths, { name } = {}) {
     const a = this.app;
     if (!paths.length) return;
     try {
-      const body = { paths, name };
-      if (!download) body.dest = parentPath(paths[0]);
-      const { job, result } = await a.job('/api/fs/zip', body);
+      const { job, result } = await a.job('/api/fs/zip', { paths, name, dest: parentPath(paths[0]) });
       if (job.state === 'error') return a.toast(job.error || 'Could not create the archive', { kind: 'error' });
       if (job.state === 'cancelled') return a.toast('Cancelled');
-      if (result.download) { downloadUrl(tmpUrl(result.download, result.asName), result.asName); return; }
       await this.afterChange([parentPath(result.path)]);
       a.visiblePanes().find((p) => p.view === 'browse' && samePath(p.path, parentPath(result.path)))?.selectOnly([result.path], true);
       a.toast(`Created “${baseName(result.path)}”`, { kind: 'ok', action: { label: 'Undo', run: () => this.undo() } });
@@ -251,8 +284,14 @@ export class Ops {
 
   /* ----------------------------------- open --------------------------------- */
 
-  async open(entry, { newTab = false } = {}) {
+  /** Opens like a double click. Media and PDFs play right here, instantly, unless `outside`. */
+  async open(entry, { newTab = false, outside = false, pane = null, list = null } = {}) {
     if (entry.isDir) return this.app.go(entry.path, { newTab });
+    if (!outside && this.app.settings.openInside && ['image', 'video', 'audio', 'pdf'].includes(previewKind(entry))) {
+      this.app.openQuickLook(pane || this.app.pane, entry, { play: true, list });
+      post('/api/opened', { path: entry.path }).catch(() => {});
+      return;
+    }
     try { await post('/api/open', { path: entry.path }); } catch (e) { this.app.toast(e.message, { kind: 'error' }); }
   }
   async reveal(path) { try { await post('/api/reveal', { path }); } catch (e) { this.app.toast(e.message, { kind: 'error' }); } }

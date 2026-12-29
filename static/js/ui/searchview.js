@@ -5,7 +5,7 @@ import { Icon, EntryIcon, FileIcon, LABELS, labelName, KIND_LABEL } from '../lib
 import { baseName, cls, parentPath, plural } from '../lib/util.js';
 import { FileView } from './fileview.js';
 
-const KINDS = ['all', 'image', 'video', 'audio', 'pdf', 'doc', 'sheet', 'code', 'text', 'archive'];
+const KINDS = ['all', 'image', 'video', 'audio', 'pdf', 'doc', 'sheet', 'code', 'text', 'archive', 'exe'];
 const SIZES = [['', 'Any size'], ['tiny', 'Under 1 MB'], ['small', '1 – 10 MB'], ['medium', '10 – 100 MB'], ['large', '100 MB – 1 GB'], ['huge', 'Over 1 GB']];
 const DAYS = [['', 'Any time'], ['1', 'Past day'], ['7', 'Past week'], ['30', 'Past month'], ['365', 'Past year']];
 
@@ -21,7 +21,7 @@ function GrepResults({ pane }) {
     const t = m.text, a = m.col - 1;
     return html`${t.slice(0, a)}<mark>${t.slice(a, a + m.len)}</mark>${t.slice(a + m.len)}`;
   };
-  if (!s.q.trim()) return html`<div class="empty"><${Icon} n="search" size=${34} /><h3>Search inside files</h3><p>Looks through text files in <b>${baseName(s.base || '') || s.base}</b> and everything below it. Skips binaries, files over 5 MB, .git and node_modules.</p></div>`;
+  if (!s.q.trim()) return html`<div class="empty"><${Icon} n="search" size=${34} /><h3>Search inside files</h3><p>Looks through text files in <b>${baseName(s.base || '') || s.base}</b> and everything below it. Skips files over 5 MB and package folders.</p></div>`;
   if (!s.loading && !groups.length) return html`<div class="empty"><h3>No matches</h3><p>Nothing in ${plural(s.scanned, 'text file')} contains “${s.q}”.</p></div>`;
   return html`<div class="grep">${groups.map((g) => html`<section key=${g.path}>
     <header onClick=${() => app.go(parentPath(g.path), { select: g.path })} title="Show in folder"><${FileIcon} ext=${g.path.split('.').pop()} size=${16} /><b dir="auto">${baseName(g.path)}</b><span class="mono ell">${parentPath(g.path)}</span><em>${g.hits.length}</em></header>
@@ -37,8 +37,6 @@ export function SearchView({ pane }) {
   if (!s) return null;
   const content = s.mode === 'content';
   const base = s.base;
-  const indexed = base ? app.isIndexed(base) : app.roots.length > 0;
-  const noIndex = !content && (s.scope === 'here' ? !indexed : app.roots.length === 0);
   const set = (p, run = true) => pane.patchSearch(p, { run });
   const chip = (k) => html`<button key=${k} class=${cls('chipb', s.kind === k && 'on')} onClick=${() => set({ kind: k, ext: [] })}>${k === 'all' ? 'Everything' : KIND_LABEL[k]}</button>`;
 
@@ -54,7 +52,7 @@ export function SearchView({ pane }) {
       </div>
       <div class="sv-opts">
         ${!content && html`<div class="seg-ctl"><button class=${cls(s.scope === 'here' && 'on')} disabled=${!base} onClick=${() => set({ scope: 'here' })} title=${base || ''}>${base ? `In ${baseName(base) || base}` : 'This folder'}</button>
-          <button class=${cls(s.scope === 'all' && 'on')} onClick=${() => set({ scope: 'all' })}>Everywhere indexed</button></div>`}
+          <button class=${cls(s.scope === 'all' && 'on')} onClick=${() => set({ scope: 'all' })}>Whole PC</button></div>`}
         ${content && html`<span class="sv-base">in <b class="mono">${s.base}</b></span>
           <label class="chk"><input type="checkbox" checked=${s.regex} onChange=${(e) => set({ regex: e.currentTarget.checked })} /> Regex</label>
           <label class="chk"><input type="checkbox" checked=${s.caseSensitive} onChange=${(e) => set({ caseSensitive: e.currentTarget.checked })} /> Match case</label>`}
@@ -68,13 +66,9 @@ export function SearchView({ pane }) {
       ${s.error && html`<p class="fld-err">${s.error}</p>`}
     </div>
     <div class="sv-body">
-      ${noIndex && html`<div class="empty"><${Icon} n="database" size=${36} /><h3>${s.scope === 'here' ? 'This folder isn’t indexed yet' : 'Nothing is indexed yet'}</h3>
-        <p>Indexing reads file names once so searches finish in milliseconds. It never changes your files.</p>
-        <div class="empty-actions"><button class="btn primary" onClick=${() => app.startIndex([s.scope === 'here' && base ? base : app.home])}><${Icon} n="database" /> Index ${s.scope === 'here' && base ? baseName(base) || base : 'your home folder'}</button>
-          <button class="btn" onClick=${() => set({ mode: 'content' })}>Search inside files instead</button></div></div>`}
-      ${!noIndex && content && html`<${GrepResults} pane=${pane} />`}
-      ${!noIndex && !content && html`${pane.items.length === 0 && !s.loading && (s.q || s.label || s.star || s.kind !== 'all') ? html`<div class="empty"><h3>No results</h3><p>Nothing matches. Try fewer words — use <code>-word</code> to exclude, or quotes for phrases.</p></div>` : null}
-        ${pane.items.length === 0 && !s.q && !s.label && !s.star && s.kind === 'all' && !s.loading ? html`<div class="empty"><${Icon} n="search" size=${34} /><h3>Search by name</h3><p>Type to search. Words are combined with AND. Use <code>-draft</code> to exclude, or <code>"exact phrase"</code>.</p></div>` : null}
+      ${content && html`<${GrepResults} pane=${pane} />`}
+      ${!content && html`${pane.items.length === 0 && !s.loading && (s.q || s.label || s.star || s.kind !== 'all') ? html`<div class="empty"><h3>No results</h3><p>${app.index?.phase === 'first' ? `This PC is still being learned (${Math.round(app.index.progress * 100)}%), so it may turn up in a moment.` : 'Try fewer words, or part of the name.'}</p></div>` : null}
+        ${pane.items.length === 0 && !s.q && !s.label && !s.star && s.kind === 'all' && !s.loading ? html`<div class="empty"><${Icon} n="search" size=${34} /><h3>Search by name</h3><p>Every word has to match the name, or a folder above it. <code>-draft</code> leaves words out, <code>"exact phrase"</code> keeps them together. You can also type <code>.pdf</code>, <code>size:>1gb</code> or <code>modified:week</code>.</p></div>` : null}
         <${FileView} pane=${pane} />`}
     </div>
   </div>`;

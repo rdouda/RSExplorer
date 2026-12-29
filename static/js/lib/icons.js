@@ -53,7 +53,13 @@ const P = {
   keyboard: 'M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10',
   layers: 'm12 2 10 5-10 5L2 7zM2 17l10 5 10-5M2 12l10 5 10-5',
   image: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM21 15l-5-5L5 21',
-  play: 'M6 4l14 8-14 8z',
+  play: 'M6 4l14 8-14 8z', pause: 'M6 4h4v16H6zM14 4h4v16h-4z',
+  volume: 'M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13', mute: 'M11 5 6 9H2v6h4l5 4zM22 9l-6 6M16 9l6 6',
+  expand: 'M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3', pip: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM13 12h5v4h-5z',
+  loop: 'm17 2 4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3',
+  winMin: 'M5 12h14', winMax: 'M5.5 5.5h13v13h-13z', winRestore: 'M5 9h10v10H5zM9 9V5h10v10h-4',
+  trendUp: 'm3 17 6-6 4 4 8-8M15 7h6v6', shield: 'M12 3l8 3v6c0 4.6-3.2 8-8 9.5C7.2 20 4 16.6 4 12V6zM9 12l2 2 4-4',
+  windows: 'M4 5.5 11 4.5V11.5H4zM13 4.2 21 3v8.5h-8zM4 13h7v7l-7-1zM13 13h8v8.500l-8-1.200z', app: 'M4 4h16v16H4zM4 9h16',
   sun: 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4',
   moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
   swap: 'M16 3l4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16',
@@ -65,7 +71,7 @@ const P = {
   clipboardList: 'M9 3h6v3H9zM8 4.5H6a2 2 0 0 0-2 2V20a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6.5a2 2 0 0 0-2-2h-2M9 12h6M9 16h6',
   database: 'M12 8c4.4 0 8-1.3 8-3s-3.6-3-8-3-8 1.3-8 3 3.6 3 8 3zM4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
 };
-const FILLED = new Set(['play']);
+const FILLED = new Set(['play', 'pause']);
 
 export function Icon({ n, size = 16, class: c, style, fill }) {
   const d = P[n] || P.file;
@@ -80,7 +86,7 @@ export function Icon({ n, size = 16, class: c, style, fill }) {
 const set = (s) => new Set(s.split(' '));
 const KINDS = {
   image: { label: 'Image', exts: set('jpg jpeg png gif webp bmp svg ico avif tif tiff heic heif cr2 nef arw dng raw psd') },
-  video: { label: 'Video', exts: set('mp4 mkv mov avi webm wmv flv m4v mpg mpeg 3gp ogv ts mts') },
+  video: { label: 'Video', exts: set('mp4 mkv mov avi webm wmv flv m4v mpg mpeg 3gp ogv mts') },
   audio: { label: 'Audio', exts: set('mp3 wav flac aac ogg oga m4a wma opus aiff aif mid midi') },
   pdf: { label: 'PDF', exts: set('pdf') },
   doc: { label: 'Document', exts: set('doc docx odt rtf pages wpd') },
@@ -93,9 +99,28 @@ const KINDS = {
   exe: { label: 'Application', exts: set('exe msi dll app apk deb rpm appimage com sys') },
   font: { label: 'Font', exts: set('ttf otf woff woff2 eot') },
   ebook: { label: 'E-book', exts: set('epub mobi azw3 fb2 djvu') },
+  game: { label: 'Program data', exts: set('pak ucas utoc vpk rpf wad bnk pck bsa ba2 bundle assets ress resource forge uasset umap ubulk bdt arc dds wem fsb mca') },
 };
-export const KIND_ORDER = ['image', 'video', 'audio', 'pdf', 'doc', 'sheet', 'slide', 'code', 'text', 'data', 'archive', 'exe', 'font', 'ebook', 'other'];
-export const KIND_LABEL = Object.fromEntries([...Object.entries(KINDS).map(([k, v]) => [k, v.label]), ['other', 'Other']]);
+export const KIND_ORDER = ['image', 'video', 'audio', 'pdf', 'doc', 'sheet', 'slide', 'code', 'text', 'data', 'archive', 'exe', 'font', 'ebook', 'game', 'other'];
+export const KIND_LABEL = Object.fromEntries([...Object.entries(KINDS).map(([k, v]) => [k, v.label]), ['other', 'Other'], ['packed', 'Caches & packages']]);
+/* Charts tell at most seven things apart, always in this order and these colours
+   (validated for colour blindness); the last two are neutral greys. */
+export const GROUPS = [
+  { g: 'video', label: 'Video', kinds: ['video'] },
+  { g: 'app', label: 'Programs and games', kinds: ['exe', 'game'] },
+  { g: 'image', label: 'Pictures', kinds: ['image'] },
+  { g: 'archive', label: 'Archives', kinds: ['archive'] },
+  { g: 'audio', label: 'Audio', kinds: ['audio'] },
+  { g: 'doc', label: 'Documents', kinds: ['pdf', 'doc', 'sheet', 'slide', 'text', 'ebook'] },
+  { g: 'code', label: 'Code and data', kinds: ['code', 'data', 'font'] },
+  { g: 'packed', label: 'Caches, packages', kinds: ['packed'] },
+  { g: 'other', label: 'Other files', kinds: ['other'] },
+];
+/** Sums per kind from the server → sums per group, in the fixed order. */
+export function groupKinds(kinds) {
+  return GROUPS.map((g) => (kinds || []).filter((k) => g.kinds.includes(k.k)).reduce((r, k) => ({ ...r, size: r.size + k.size, count: r.count + k.count }), { ...g, size: 0, count: 0 })).filter((g) => g.count > 0);
+}
+
 export const kindExts = (k) => [...(KINDS[k]?.exts || [])];
 
 export function kindOfExt(ext) {
@@ -128,15 +153,16 @@ export function typeName(e) {
 export function previewKind(e) {
   const x = e.ext;
   const k = kindOfExt(x);
-  if (k === 'image') return ['psd', 'tif', 'tiff', 'heic', 'heif', 'cr2', 'nef', 'arw', 'dng', 'raw'].includes(x) ? 'other' : 'image';
-  if (k === 'video') return ['ts', 'mts', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', '3gp'].includes(x) ? 'probe' : 'video';
+  if (k === 'image') return ['psd', 'tif', 'tiff', 'heic', 'heif', 'cr2', 'nef', 'arw', 'dng', 'raw'].includes(x) ? 'picture' : 'image';
+  if (k === 'video') return ['mts', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', '3gp'].includes(x) ? 'picture' : 'video';
   if (k === 'audio') return ['mid', 'midi', 'wma', 'aiff', 'aif'].includes(x) ? 'other' : 'audio';
   if (x === 'pdf') return 'pdf';
   if (x === 'md' || x === 'markdown') return 'markdown';
   if (x === 'csv' || x === 'tsv') return 'csv';
   if (x === 'json' || x === 'jsonc') return 'json';
   if (x === 'zip' || x === 'jar') return 'archive';
-  if (['archive', 'exe', 'font', 'ebook', 'doc', 'slide'].includes(k) || (k === 'sheet')) return 'other';
+  if (['doc', 'slide', 'sheet', 'exe'].includes(k)) return 'picture'; // Windows may have a thumbnail
+  if (['archive', 'font', 'ebook', 'game'].includes(k)) return 'other';
   return 'text'; // code, text, data and unknown extensions are probed as text
 }
 
@@ -150,7 +176,7 @@ const GLYPH = {
   sheet: 'M8 11.6h8v6H8zM8 14.6h8M12 11.6v6', slide: 'M8 11.6h8v4.6H8zM12 16.2v1.6M10.2 17.8h3.6',
   code: 'M10.4 12 8.2 14.4l2.2 2.4M13.6 12l2.2 2.4-2.2 2.4', data: 'M10 11.6c-1 0-1.2.6-1.2 1.3v.7c0 .6-.4.9-.8 1 .4.1.8.4.8 1v.7c0 .7.2 1.3 1.2 1.3M14 11.6c1 0 1.2.6 1.2 1.3v.7c0 .6.4.9.8 1-.4.1-.8.4-.8 1v.7c0 .7-.2 1.3-1.2 1.3',
   archive: 'M12 10.6v1.3m0 1.4v1.3m0 1.4v1.3m-1.1-4.2h2.2m-2.2 2.8h2.2', exe: 'M8.6 11.6h6.8v5.6H8.6zM8.6 13.6h6.8',
-  font: '', ebook: 'M8.4 11.6c1.4-.5 2.6-.3 3.6.5v5.6c-1-.8-2.2-1-3.6-.5zM15.6 11.6c-1.4-.5-2.6-.3-3.6.5v5.6c1-.8 2.2-1 3.6-.5z', other: '',
+  font: '', game: '', ebook: 'M8.4 11.6c1.4-.5 2.6-.3 3.6.5v5.6c-1-.8-2.2-1-3.6-.5zM15.6 11.6c-1.4-.5-2.6-.3-3.6.5v5.6c1-.8 2.2-1 3.6-.5z', other: '',
 };
 const BADGE_TEXT = { font: 'Aa' };
 

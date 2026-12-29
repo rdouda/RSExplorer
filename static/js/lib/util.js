@@ -142,6 +142,12 @@ export function copyText(text) {
   return Promise.resolve();
 }
 
+/** One value of localStorage as JSON, never throwing. */
+export const stored = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (_) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* full or blocked */ } },
+};
+
 export function downloadUrl(url, name) {
   const a = document.createElement('a');
   a.href = url; if (name) a.download = name;

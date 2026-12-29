@@ -1,7 +1,7 @@
 //! Reading file contents: raw streaming, previews, thumbnails, hashes, uploads and OS launchers.
 
 use crate::common::*;
-use crate::index;
+use crate::sys;
 use axum::{
     body::Body,
     extract::{Query, State},
@@ -215,7 +215,7 @@ pub async fn serve_path(path: &Path, headers: &HeaderMap, force_download: bool, 
     builder
         .status(status)
         .header(header::CONTENT_LENGTH, len)
-        .body(Body::from_stream(ReaderStream::new(file.take(len))))
+        .body(Body::from_stream(ReaderStream::with_capacity(file.take(len), 256 * 1024)))
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "response failed").into_response())
 }
 
@@ -247,9 +247,14 @@ fn make_thumb(src: &Path, cache: &Path, size: u32) -> Result<(Vec<u8>, &'static 
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     img.apply_orientation(orientation);
-    let thumb = img.thumbnail(size, size);
+    encode_thumb(img, cache, size)
+}
+
+fn encode_thumb(img: image::DynamicImage, cache: &Path, size: u32) -> Result<(Vec<u8>, &'static str), String> {
+    let thumb = if img.width() > size || img.height() > size { img.thumbnail(size, size) } else { img };
+    let has_alpha = thumb.color().has_alpha() && thumb.as_rgba8().map_or(true, |i| i.pixels().any(|p| p[3] < 255));
     let mut out = Vec::new();
-    let mime = if thumb.color().has_alpha() {
+    let mime = if has_alpha {
         thumb.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).map_err(|e| e.to_string())?;
         "image/png"
     } else {
@@ -274,9 +279,9 @@ pub async fn thumb(State(st): State<St>, Query(q): Query<FileQuery>) -> Response
     let data_dir = st.data_dir.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, &'static str), (StatusCode, String)> {
         let md = fs::metadata(&path).map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-        if md.is_dir() || md.len() > 120 * 1024 * 1024 {
-            return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "not previewable".into()));
-        }
+        if md.is_dir() { return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "not previewable".into())); }
+        // Never pull a file down from the cloud just to draw a thumbnail.
+        if sys::attr_flags(&md) & crate::fsindex::CLOUD != 0 { return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "stored online".into())); }
         let key = {
             let mut h = Sha1::new();
             h.update(key_of(&display_path(&path)).as_bytes());
@@ -291,8 +296,15 @@ pub async fn thumb(State(st): State<St>, Query(q): Query<FileQuery>) -> Response
             if let Ok(bytes) = fs::read(&cached) { return Ok((bytes, mime)); }
         }
         // The cache file name only fixes the extension after we know the output type.
-        let (bytes, mime) = make_thumb(&path, &base.join(format!("{key}.tmp")), size)
-            .map_err(|e| (StatusCode::UNSUPPORTED_MEDIA_TYPE, e))?;
+        let tmp = base.join(format!("{key}.tmp"));
+        let simple = matches!(ext_of(&path.to_string_lossy()).as_str(), "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp") && md.len() < 80 << 20;
+        let own = if simple { make_thumb(&path, &tmp, size) } else { Err("not a simple image".into()) };
+        // Windows knows many more formats: video frames, PDF pages, Office files, program icons.
+        let (bytes, mime) = own.or_else(|e| {
+            let app = matches!(ext_of(&path.to_string_lossy()).as_str(), "exe" | "lnk" | "msi" | "appref-ms");
+            let img = sys::shell_thumb(&path, size, app).ok_or(e)?;
+            encode_thumb(image::DynamicImage::ImageRgba8(img), &tmp, size)
+        }).map_err(|e| (StatusCode::UNSUPPORTED_MEDIA_TYPE, e))?;
         let final_name = base.join(format!("{key}.{}", if mime == "image/png" { "png" } else { "jpg" }));
         let _ = fs::rename(base.join(format!("{key}.tmp")), final_name);
         Ok((bytes, mime))
@@ -387,7 +399,7 @@ pub async fn upload(State(st): State<St>, Query(q): Query<UploadQuery>, body: Bo
     tokio::fs::rename(&tmp, &target).await?;
 
     let t2 = target.clone();
-    let _ = db(&st, move |c| { index::patch_upsert_tree(c, &t2); Ok(()) }).await;
+    let _ = blocking(move || { st.idx.touched(t2.parent().map(Path::to_path_buf)); Ok(()) }).await;
     Ok(Json(json!({ "ok": true, "path": display_path(&target) })))
 }
 
@@ -397,7 +409,7 @@ pub async fn upload(State(st): State<St>, Query(q): Query<UploadQuery>, body: Bo
 
 fn open_in_os(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
-    { std::process::Command::new("explorer").arg(path).spawn()?; }
+    { sys::shell_open(path, None)?; }
     #[cfg(target_os = "macos")]
     { std::process::Command::new("open").arg(path).spawn()?; }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -447,6 +459,7 @@ fn code_here(path: &Path) -> std::io::Result<()> {
     {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("cmd")
+            .creation_flags(0x0800_0000) // no console window
             .raw_arg(format!("/C code \"{}\"", display_path(path)))
             .spawn()?;
     }
@@ -461,9 +474,11 @@ fn existing(path: &str) -> ApiResult<PathBuf> {
     Ok(p)
 }
 
-pub async fn open_path(Json(req): Json<PathReq>) -> ApiResult<Json<Value>> {
+pub async fn open_path(State(st): State<St>, Json(req): Json<PathReq>) -> ApiResult<Json<Value>> {
     let p = existing(&req.path)?;
-    open_in_os(&p).map_err(|e| ApiError::internal(format!("Could not open: {e}")))?;
+    let p2 = p.clone();
+    blocking(move || open_in_os(&p2).map_err(|e| ApiError::internal(format!("Could not open: {e}")))).await?;
+    db(&st, move |c| { crate::search::note_open(c, &display_path(&p)); Ok(()) }).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -482,7 +497,47 @@ pub async fn launch(Json(req): Json<LaunchReq>) -> ApiResult<Json<Value>> {
     match req.kind.as_str() {
         "terminal" => terminal_here(&dir).map_err(|e| ApiError::internal(format!("Could not open a terminal: {e}")))?,
         "code" => code_here(&p).map_err(|e| ApiError::internal(format!("Could not start VS Code (is `code` on PATH?): {e}")))?,
+        "with" => sys::open_with(&p),
+        "admin" => blocking(move || sys::shell_open(&p, Some("runas")).map_err(|e| ApiError::internal(format!("Could not start: {e}")))).await?,
         _ => return Err(ApiError::bad("Unknown launcher")),
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// The Windows clipboard: copy here, paste anywhere (and the other way round)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct ClipReq { paths: Vec<String>, cut: bool }
+
+pub async fn clipboard_set(Json(req): Json<ClipReq>) -> ApiResult<Json<Value>> {
+    let paths: Vec<PathBuf> = req.paths.iter().map(|p| norm_path(p)).collect();
+    blocking(move || {
+        if paths.is_empty() { sys::clipboard_clear(); } else { sys::clipboard_set_files(&paths, req.cut)?; }
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
+}
+
+pub async fn clipboard_get() -> ApiResult<Json<Value>> {
+    blocking(|| Ok(Json(match sys::clipboard_peek() {
+        sys::Clipboard::Empty => json!({ "kind": "empty" }),
+        sys::Clipboard::Image => json!({ "kind": "image" }),
+        sys::Clipboard::Files { paths, cut } => json!({ "kind": "files", "paths": paths, "cut": cut }),
+    })))
+    .await
+}
+
+/// Saves a copied picture (a screenshot, say) as a PNG file.
+pub async fn clipboard_save(State(st): State<St>, Json(req): Json<PathReq>) -> ApiResult<Json<Value>> {
+    let dir = existing(&req.path)?;
+    blocking(move || {
+        let png = sys::clipboard_png().ok_or_else(|| ApiError::bad("There is no picture on the clipboard"))?;
+        let out = unique_path(&dir, "Pasted image.png");
+        fs::write(&out, png)?;
+        st.idx.touched([dir]);
+        Ok(Json(json!({ "path": display_path(&out) })))
+    })
+    .await
 }

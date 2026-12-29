@@ -1,61 +1,66 @@
-import { html, useEffect, useMemo, useState } from '/vendor/preact.js';
+import { html, useEffect, useState } from '/vendor/preact.js';
 import { app } from '../state/app.js';
 import { useEmit } from '../lib/store.js';
 import { get } from '../lib/api.js';
-import { Icon, EntryIcon, FolderIcon, KIND_LABEL, KIND_ORDER, kindOfExt, kindExts } from '../lib/icons.js';
-import { cls, fmtBytes, fmtDate, parentPath, plural, relTime } from '../lib/util.js';
+import { Icon, FolderIcon } from '../lib/icons.js';
+import { cls, fmtBytes, parentPath, plural, relTime } from '../lib/util.js';
+import { folderNodeMenu } from '../state/commands.js';
+import { KindBar, KindTable, gColor } from './charts.js';
+import { FileRows } from './home.js';
 
-function FileList({ items, pane, showSize, showDate }) {
-  return html`<div class="ov-files">${items.map((e) => html`<button class="lc" key=${e.path} title=${e.path} onClick=${() => app.go(parentPath(e.path), { select: e.path })} onDblClick=${() => app.ops.open(e)}
-    onContextMenu=${(ev) => { ev.preventDefault(); app.showMenu(ev.clientX, ev.clientY, [{ label: 'Open', icon: 'external', onClick: () => app.ops.open(e) }, { label: 'Show in folder', icon: 'folder', onClick: () => app.go(parentPath(e.path), { select: e.path }) }, { label: 'Copy path', icon: 'link', onClick: () => app.ops.copyPath([e]) }]); }}>
-    <${EntryIcon} e=${e} size=${22} /><div><b dir="auto">${e.name}</b><span class="mono">${parentPath(e.path)}</span></div><em>${showSize ? fmtBytes(e.size) : relTime(e.mtime)}</em></button>`)}</div>`;
+const signed = (n) => `${n < 0 ? '−' : '+'}${fmtBytes(Math.abs(n))}`;
+
+/** What the clean-up page would find, without making anybody go there first. */
+function Reclaim({ pane }) {
+  const c = app.cleanup.data;
+  useEffect(() => { app.loadCleanup({ quiet: true }); }, []);
+  const safe = c ? c.safe.reduce((n, x) => n + x.size, 0) + c.bin.size : 0;
+  const more = c ? c.review.reduce((n, x) => n + x.size, 0) : 0;
+  return html`<button class="stat act" onClick=${() => pane.showView('cleanup')}><span>Can be freed safely</span><b>${c ? fmtBytes(safe) : html`<span class="spin"></span>`}</b><small>${c ? (more ? `${fmtBytes(more)} more to look through` : 'Caches and the Recycle Bin') : 'Checking…'}</small></button>`;
+}
+
+function Growth({ g }) {
+  if (!g) return html`<p class="hint">From tomorrow on, this shows which folders grew and by how much.</p>`;
+  if (!g.folders.length) return html`<p class="hint">No folder changed by more than 100 MB in ${plural(g.days, 'day')}.</p>`;
+  return html`<div class="frows">${g.folders.map((f) => html`<button class="lc" key=${f.path} title=${f.path} onClick=${() => app.pane.showView('usage', true, f.path)}>
+    <${Icon} n="trendUp" size=${18} class=${f.delta < 0 ? 'down' : 'grew'} /><div><b dir="auto">${f.name}</b><span dir="auto">${parentPath(f.path)}</span></div><em class="num">${signed(f.delta)}</em></button>`)}</div>`;
 }
 
 export function OverviewView({ pane }) {
   useEmit(app);
-  const [st, setSt] = useState(null);
-  const idx = app.indexStatus;
-  useEffect(() => { if (app.roots.length) get('/api/stats').then(setSt).catch(() => setSt(null)); else setSt(null); }, [app.roots.length, idx?.finishedAt]);
+  const [o, setO] = useState(null);
+  const ix = app.index;
+  const step = ix ? (ix.phase === 'first' ? Math.floor(ix.progress * 12) : ix.finishedAt) : 0;
+  useEffect(() => { let dead = false; get('/api/analyze/overview').then((r) => !dead && setO(r)).catch((e) => app.toast(e.message, { kind: 'error' })); return () => { dead = true; }; }, [step]);
+  if (!o || !ix) return html`<div class="page"><div class="empty rel"><span class="spin"></span></div></div>`;
 
-  const kinds = useMemo(() => {
-    const m = new Map();
-    for (const x of app.extensions) {
-      const k = kindOfExt(x.ext);
-      const r = m.get(k) || { k, count: 0, size: 0 };
-      r.count += x.count; r.size += x.size; m.set(k, r);
-    }
-    return [...m.values()].sort((a, b) => b.size - a.size);
-  }, [app.extensions]);
-  const totalSize = kinds.reduce((n, r) => n + r.size, 0) || 1;
-  const maxAge = st ? Math.max(1, ...st.ages.map((a) => a.count)) : 1;
-
-  if (!app.roots.length) {
-    return html`<div class="page"><header class="page-h"><h1>Overview</h1><p>A picture of everything you’ve indexed.</p></header>
-      <section class="blk callout"><${Icon} n="database" size=${22} /><div><b>Nothing is indexed yet</b><span>Add a folder or a whole drive. Indexing only reads names, sizes and dates; the first run takes a few seconds per 100,000 files.</span></div>
-      <button class="btn primary" onClick=${() => app.startIndex([pane.cwd || app.home])}>Index ${pane.cwd ? 'current folder' : 'home folder'}</button></section>
-      <section class="blk"><h2>Or pick a drive</h2><div class="tiles">${app.drives.map((d) => html`<button class="tile" key=${d.mount} onClick=${() => app.startIndex([d.mount])}><${Icon} n="drive" size=${22} /><span>${d.mount}</span></button>`)}</div></section></div>`;
-  }
-  const files = app.roots.reduce((n, r) => n + r.fileCount, 0);
+  const total = o.drives.reduce((n, d) => n + d.total, 0), free = o.drives.reduce((n, d) => n + d.free, 0);
+  const biggest = o.folders[0]?.size || 1;
+  const old = o.ages[3], known = o.ages.reduce((n, a) => n + a.size, 0) || 1;
+  const why = { game: 'Paused while a full-screen app runs.', battery: 'Paused to save battery.', user: 'Paused.' }[ix.resting];
   return html`<div class="page">
-    <header class="page-h row-h"><div><h1>Overview</h1><p>${plural(files, 'file')} across ${plural(app.roots.length, 'indexed location')}, ${fmtBytes(app.roots.reduce((n, r) => n + r.totalSize, 0))} in total.</p></div>
-      <div class="hbtns">${idx?.running ? html`<span class="st-chip"><span class="spin"></span>Indexing ${idx.scanned.toLocaleString()} items</span>` : null}
-        <button class="btn" onClick=${() => app.startIndex(app.roots.map((r) => r.path))} disabled=${idx?.running}><${Icon} n="refresh" /> Refresh all</button>
-        <button class="btn primary" onClick=${() => { const p = pane.cwd; if (p) app.startIndex([p]); else app.toast('Open a folder first, then add it here.'); }}><${Icon} n="plus" /> Add current folder</button></div></header>
+    <header class="page-h row-h"><div><h1>Overview</h1><p>${why || (ix.phase === 'first' ? `Still learning this PC, ${Math.round(ix.progress * 100)}% done. Numbers grow as it goes.` : `${plural(ix.files, 'file')}, kept up to date in the background.`)}</p></div>
+      ${(app.indexBusy || ix.paused) && html`<button class="btn" onClick=${() => app.pauseIndex(!ix.paused)}><${Icon} n=${ix.paused ? 'play' : 'pause'} size=${13} /> ${ix.paused ? 'Resume' : 'Pause'}</button>`}</header>
 
-    <section class="blk"><h2>Indexed locations</h2>
-      <div class="ix-roots">${app.roots.map((r) => html`<div class="ix-root" key=${r.path}><${FolderIcon} size=${24} />
-        <div><b class="mono" title=${r.path}>${r.path}</b><span>${plural(r.fileCount, 'file')} · ${fmtBytes(r.totalSize)} · updated ${relTime(r.indexedAt)}</span></div>
-        <button class="btn sm" onClick=${() => app.go(r.path)}>Open</button><button class="btn sm" onClick=${() => pane.showView('usage', true, r.path)}>Storage</button>
-        <button class="btn sm" disabled=${idx?.running} onClick=${() => app.startIndex([r.path])}>Refresh</button><button class="btn sm danger-o" onClick=${() => app.removeRoot(r.path)}>Remove</button></div>`)}</div></section>
+    <div class="stats">
+      <div class="stat"><span>Free space</span><b>${fmtBytes(free)}</b><small>of ${fmtBytes(total)} on ${plural(o.drives.length, 'drive')}</small></div>
+      <${Reclaim} pane=${pane} />
+      <div class="stat"><span>${o.growth ? `Change in ${plural(o.growth.days, 'day')}` : 'Change over time'}</span><b>${o.growth ? signed(o.growth.total) : 'Soon'}</b><small>${o.growth ? 'Net, across all folders' : 'Needs one more day'}</small></div>
+      <div class="stat"><span>Not touched in 2 years</span><b>${fmtBytes(old.size)}</b><small>${Math.round((old.size / known) * 100)}% of your files by size</small></div>
+    </div>
 
-    <section class="blk"><h2>What’s taking the space</h2>
-      <div class="stack" role="img" aria-label="Storage by file type">${kinds.map((r) => html`<i key=${r.k} title=${`${KIND_LABEL[r.k]}: ${fmtBytes(r.size)}`} style=${{ flex: Math.max(r.size, totalSize * 0.004), background: `var(--c-${r.k})` }}></i>`)}</div>
-      <div class="legend">${kinds.slice(0, 10).map((r) => html`<button key=${r.k} class="lg" onClick=${() => pane.openSearch({ kind: r.k, scope: 'all', base: pane.cwd, run: true })}>
-        <i style=${{ background: `var(--c-${r.k})` }}></i><span>${KIND_LABEL[r.k]}</span><b>${fmtBytes(r.size)}</b><em>${r.count.toLocaleString()} files · ${Math.round((r.size / totalSize) * 100)}%</em></button>`)}</div></section>
+    <section class="blk"><h2>Drives</h2>${o.drives.map((d) => html`<div class="dv" key=${d.mount}>
+      <button class="dv-h" onClick=${() => pane.showView('usage', true, d.mount)}><b>${d.mount.slice(0, 2)}</b><span>${fmtBytes(d.total - d.free)} used</span><em class=${cls(d.free / d.total < 0.08 && 'low')}>${fmtBytes(d.free)} free${d.free / d.total < 0.08 ? ', almost full' : ''}</em></button>
+      <${KindBar} kinds=${d.kinds} total=${d.total} tall extra=${d.system > 0 ? [{ g: 'system', label: ix.phase === 'first' ? 'Windows and files not seen yet' : 'Windows and protected files', size: d.system }] : []} /></div>`)}
+      <${KindTable} kinds=${o.kinds} onPick=${(p) => pane.openSearch({ kind: p.g === 'app' ? 'exe' : p.g, sort: 'size', sortKey: 'size', sortDir: -1, scope: 'all', base: null, run: true })} /></section>
 
-    ${st && html`<div class="ov-two">
-      <section class="blk"><h2>When files were last changed</h2><div class="ages">${st.ages.map((a) => html`<div class="age"><span>${a.label}</span><div class="bar"><i style=${{ width: `${(a.count / maxAge) * 100}%` }}></i></div><em>${a.count.toLocaleString()} · ${fmtBytes(a.size)}</em></div>`)}</div></section>
-      <section class="blk"><h2>Biggest files</h2><${FileList} items=${st.largest.slice(0, 8)} pane=${pane} showSize /></section></div>
-      <section class="blk"><h2>Recently modified</h2><${FileList} items=${st.recent} pane=${pane} /></section>`}
+    <div class="cols">
+      <section class="blk"><h2>Biggest folders</h2><div class="frows">${o.folders.map((f) => html`<button class="lc" key=${f.path} title=${f.path} onClick=${() => pane.showView('usage', true, f.path)}
+        onContextMenu=${(e) => { e.preventDefault(); app.showMenu(e.clientX, e.clientY, folderNodeMenu(f.path, f.name)); }}>
+        <${FolderIcon} size=${22} /><div><b dir="auto">${f.name}</b><span dir="auto">${parentPath(f.path)}</span><div class="bar"><i style=${{ width: `${(f.size / biggest) * 100}%`, background: gColor(f.group) }}></i></div></div><em class="num">${fmtBytes(f.size)}</em></button>`)}</div></section>
+      <section class="blk"><h2>Your biggest files</h2><${FileRows} items=${o.largest} value=${(e) => fmtBytes(e.size)} /></section>
+      <section class="blk"><h2>What grew${o.growth ? ` in ${plural(o.growth.days, 'day')}` : ''}</h2><${Growth} g=${o.growth} /></section>
+      <section class="blk"><h2>New on this PC</h2><${FileRows} items=${o.recent} value=${(e) => relTime(e.mtime)} /></section>
+    </div>
   </div>`;
 }

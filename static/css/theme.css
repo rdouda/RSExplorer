@@ -8,6 +8,8 @@
 @font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url(/fonts/ibm-plex-mono-latin-500-normal.woff2) format("woff2"); }
 
 :root {
+  --tb: 40px;
+  --g-system: repeating-linear-gradient(135deg, color-mix(in oklab, var(--text) 26%, var(--surface)) 0 2px, color-mix(in oklab, var(--text) 13%, var(--surface)) 2px 6px);
   --hue: 262;
   --chroma: .19;
   --accent: oklch(.55 var(--chroma) var(--hue));
@@ -49,7 +51,9 @@
   --c-image: #0f9d84; --c-video: #7c5cf0; --c-audio: #d9487f; --c-pdf: #d63c3c;
   --c-doc: #3a79e8; --c-sheet: #229a52; --c-slide: #e0782a; --c-code: #0d8fc4;
   --c-text: #6b7488; --c-data: #a06a1e; --c-archive: #8a5cc2; --c-exe: #55607a;
-  --c-font: #c03fb5; --c-ebook: #b5622e; --c-other: #8a93a6;
+  --c-font: #c03fb5; --c-ebook: #b5622e; --c-game: #5f6b8a; --c-other: #8a93a6;
+
+  --g-video: #257de0; --g-app: #f47230; --g-image: #00b894; --g-archive: #f2a600; --g-audio: #ee7fac; --g-doc: #008a17; --g-code: #6a4ce2; --g-packed: #7d879b; --g-other: #b9c0cd;
 
   --lbl-red: #e5484d; --lbl-orange: #f08a24; --lbl-yellow: #e6b800; --lbl-green: #2fa866;
   --lbl-blue: #3b82f6; --lbl-purple: #9b6bf2; --lbl-gray: #8b93a5;
@@ -74,7 +78,8 @@
     --c-image: #2dc7a6; --c-video: #9b84ff; --c-audio: #f06c9f; --c-pdf: #f06565;
     --c-doc: #6a9cff; --c-sheet: #4cc579; --c-slide: #f39a55; --c-code: #3cb4e8;
     --c-text: #9aa3b8; --c-data: #d6a050; --c-archive: #b08be0; --c-exe: #8793b0;
-    --c-font: #e069d6; --c-ebook: #de8a56; --c-other: #8f98ad;
+    --c-font: #e069d6; --c-ebook: #de8a56; --c-game: #8b97b8; --c-other: #8f98ad;
+    --g-video: #338ced; --g-app: #e76624; --g-image: #00a888; --g-archive: #d28e05; --g-audio: #e24d8b; --g-doc: #0aac23; --g-code: #9887ef; --g-packed: #7b8599; --g-other: #4b5365;
   }
 }
 :root[data-theme="dark"] {
@@ -90,7 +95,8 @@
   --c-image: #2dc7a6; --c-video: #9b84ff; --c-audio: #f06c9f; --c-pdf: #f06565;
   --c-doc: #6a9cff; --c-sheet: #4cc579; --c-slide: #f39a55; --c-code: #3cb4e8;
   --c-text: #9aa3b8; --c-data: #d6a050; --c-archive: #b08be0; --c-exe: #8793b0;
-  --c-font: #e069d6; --c-ebook: #de8a56; --c-other: #8f98ad;
+  --c-font: #e069d6; --c-ebook: #de8a56; --c-game: #8b97b8; --c-other: #8f98ad;
+  --g-video: #338ced; --g-app: #e76624; --g-image: #00a888; --g-archive: #d28e05; --g-audio: #e24d8b; --g-doc: #0aac23; --g-code: #9887ef; --g-packed: #7b8599; --g-other: #4b5365;
 }
 
 /* Accent presets (hue + chroma). */

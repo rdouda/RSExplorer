@@ -1,4 +1,5 @@
 import { app } from './app.js';
+import { inApp, native } from '../lib/native.js';
 import { baseName, parentPath, samePath } from '../lib/util.js';
 import { LABELS, labelName } from '../lib/icons.js';
 import { BulkRenameDialog, PropertiesDialog, SettingsDialog, ShortcutsDialog, ZipNameDialog } from '../ui/dialogs.js';
@@ -21,11 +22,11 @@ export const COMMANDS = [
   { id: 'up', title: 'Up one level', icon: 'up', keys: ['Alt+ArrowUp', 'Backspace'], enabled: () => P().canUp(), run: () => P().up() },
   { id: 'home', title: 'Go to This PC', icon: 'home', keys: ['Alt+Home'], run: () => P().showHome() },
   { id: 'goHomeFolder', title: 'Go to your home folder', icon: 'home', run: () => app.home && P().open(app.home) },
-  { id: 'refresh', title: 'Refresh', icon: 'refresh', keys: ['F5', 'Ctrl+R'], run: () => { P().reload(); app.refreshRoots(); app.invalidateTree(); } },
+  { id: 'refresh', title: 'Refresh', icon: 'refresh', keys: ['F5', 'Ctrl+R'], run: () => { P().reload(); app.invalidateTree(); } },
   { id: 'address', title: 'Edit address', icon: 'folder', keys: ['Ctrl+L', 'F4', 'Alt+D'], run: () => window.dispatchEvent(new CustomEvent('fx:focus-address')) },
   { id: 'filter', title: 'Filter this folder', icon: 'filter', keys: ['Ctrl+F'], run: () => window.dispatchEvent(new CustomEvent('fx:focus-filter')) },
-  { id: 'palette', title: 'Command palette', icon: 'search', keys: ['Ctrl+K', 'Ctrl+Shift+P'], run: () => app.openPalette() },
-  { id: 'search', title: 'Search files…', icon: 'search', keys: ['Ctrl+Shift+F'], run: () => P().openSearch({}) },
+  { id: 'palette', title: 'Search this PC', icon: 'search', keys: ['Ctrl+K', 'Ctrl+Shift+P'], run: () => app.openPalette() },
+  { id: 'search', title: 'Search with filters…', icon: 'search', keys: ['Ctrl+Shift+F'], run: () => P().openSearch({}) },
   { id: 'searchContent', title: 'Search inside files…', icon: 'search', run: () => P().openSearch({ mode: 'content', base: P().cwd || app.home }) },
   { id: 'overview', title: 'Open Overview', icon: 'layers', run: () => P().showView('overview') },
   { id: 'storage', title: 'Open Storage analyzer', icon: 'pie', run: () => P().showView('usage', true, P().view === 'browse' ? P().path : null) },
@@ -49,7 +50,11 @@ export const COMMANDS = [
   { id: 'open', title: 'Open', icon: 'external', keys: ['Enter'], enabled: hasSel, run: () => { const t = targets(); if (t.length === 1) app.ops.open(t[0]); else t.filter((e) => e.isDir).forEach((e) => app.newTab(e.path, { activate: false })); } },
   { id: 'openTab', title: 'Open in new tab', icon: 'plus', keys: ['Ctrl+Enter'], enabled: () => sel().some((e) => e.isDir), run: () => targets().filter((e) => e.isDir).forEach((e, i) => app.newTab(e.path, { activate: i === 0 })) },
   { id: 'quickLook', title: 'Quick look', icon: 'eye', keys: ['Space'], enabled: () => P().items.length > 0, run: () => { const e = P().map.get(P().cursor) || sel()[0] || P().items[0]; if (e) app.openQuickLook(P(), e); } },
-  { id: 'reveal', title: 'Show in file manager', icon: 'folder', enabled: one, run: () => app.ops.reveal(sel()[0].path) },
+  { id: 'openOutside', title: 'Open in default program', icon: 'external', keys: ['Ctrl+Shift+Enter'], enabled: () => sel().some((e) => !e.isDir), run: () => targets().filter((e) => !e.isDir).forEach((e) => app.ops.open(e, { outside: true })) },
+  { id: 'openWith', title: 'Open with…', icon: 'app', enabled: () => one() && !sel()[0].isDir, run: () => app.ops.launch('with', sel()[0].path) },
+  { id: 'runAdmin', title: 'Run as administrator', icon: 'shield', enabled: () => one() && ['exe', 'msi', 'bat', 'cmd', 'lnk'].includes(sel()[0].ext), run: () => app.ops.launch('admin', sel()[0].path) },
+  { id: 'winMenu', title: 'More Windows options…', icon: 'windows', keys: ['Shift+F10'], enabled: () => inApp && (hasSel() || inFolder()), run: () => native('menu', { paths: hasSel() ? P().selectedPaths() : [P().path] }) },
+  { id: 'reveal', title: 'Show in Windows Explorer', icon: 'folder', enabled: one, run: () => app.ops.reveal(sel()[0].path) },
   { id: 'terminal', title: 'Open terminal here', icon: 'terminal', enabled: () => inFolder() || one(), run: () => app.ops.launch('terminal', one() ? sel()[0].path : P().path) },
   { id: 'vscode', title: 'Open in VS Code', icon: 'code', enabled: () => inFolder() || one(), run: () => app.ops.launch('code', one() ? sel()[0].path : P().path) },
   { id: 'properties', title: 'Properties', icon: 'info', keys: ['Alt+Enter'], enabled: () => hasSel() || inFolder(), run: () => app.custom((close) => PropertiesDialog({ entries: hasSel() ? sel() : null, folder: P().path, close }), { width: 460 }) },
@@ -59,7 +64,7 @@ export const COMMANDS = [
   { id: 'invert', title: 'Invert selection', icon: 'checkSq', run: () => P().invertSelection() },
   { id: 'cut', title: 'Cut', icon: 'cut', keys: ['Ctrl+X'], enabled: hasSel, run: () => app.ops.cut(P().selectedPaths()) },
   { id: 'copy', title: 'Copy', icon: 'copy', keys: ['Ctrl+C'], enabled: hasSel, run: () => app.ops.copy(P().selectedPaths()) },
-  { id: 'paste', title: 'Paste', icon: 'paste', keys: ['Ctrl+V'], enabled: () => !!app.clipboard && inFolder(), run: () => app.ops.paste(P()) },
+  { id: 'paste', title: 'Paste', icon: 'paste', keys: ['Ctrl+V'], enabled: inFolder, run: () => app.ops.paste(P()) },
   { id: 'copyPath', title: 'Copy path', icon: 'link', keys: ['Ctrl+Shift+C'], enabled: () => hasSel() || inFolder(), run: () => app.ops.copyPath(hasSel() ? sel() : [{ path: P().path, name: baseName(P().path) }]) },
   { id: 'rename', title: 'Rename', icon: 'rename', keys: ['F2'], enabled: one, run: () => P().startRename(sel()[0].path) },
   { id: 'bulkRename', title: 'Rename selected items…', icon: 'wand', enabled: () => sel().length > 1, run: () => app.custom((close) => BulkRenameDialog({ entries: sel(), close }), { width: 720 }) },
@@ -75,14 +80,11 @@ export const COMMANDS = [
     const name = await app.custom((close) => ZipNameDialog({ entries: t, close }), { width: 400 });
     if (name) app.ops.zip(t.map((e) => e.path), { name });
   } },
-  { id: 'zipDownload', title: 'Download as ZIP', icon: 'download', enabled: hasSel, run: () => app.ops.zip(targets().map((e) => e.path), { download: true }) },
   { id: 'extract', title: 'Extract here', icon: 'extract', enabled: () => one() && isZip(sel()[0]), run: () => app.ops.extract(sel()[0].path) },
   { id: 'star', title: 'Star / unstar', icon: 'star', enabled: hasSel, run: () => app.ops.toggleStar(targets()) },
   { id: 'pin', title: 'Pin folder to sidebar', icon: 'pin', keys: ['Ctrl+Shift+D'], enabled: () => (one() && sel()[0].isDir) || inFolder(),
     run: () => { const p = one() && sel()[0].isDir ? sel()[0].path : P().path; app.isPinned(p) ? app.unpin(p) : app.pin(p); } },
-  { id: 'indexFolder', title: 'Index this folder for search', icon: 'database', enabled: () => inFolder() || (one() && sel()[0].isDir), run: () => app.startIndex([one() && sel()[0].isDir ? sel()[0].path : P().path]) },
-  { id: 'calcSizes', title: 'Calculate folder sizes', icon: 'pie', enabled: inFolder, run: () => P().calcSizes() },
-  { id: 'upload', title: 'Upload files here…', icon: 'upload', enabled: inFolder, run: () => window.dispatchEvent(new CustomEvent('fx:pick-upload')) },
+  { id: 'upload', title: 'Copy files here…', icon: 'upload', enabled: inFolder, run: () => window.dispatchEvent(new CustomEvent('fx:pick-upload')) },
 
   // view
   { id: 'toggleHidden', title: 'Show or hide hidden files', icon: 'eyeOff', keys: ['Ctrl+H'], run: () => app.setSettings({ showHidden: !app.settings.showHidden }) },
@@ -94,6 +96,7 @@ export const COMMANDS = [
   { id: 'themeLight', title: 'Theme: light', icon: 'sun', run: () => app.setSettings({ theme: 'light' }) },
   { id: 'themeDark', title: 'Theme: dark', icon: 'moon', run: () => app.setSettings({ theme: 'dark' }) },
   { id: 'themeSystem', title: 'Theme: follow system', icon: 'sun', run: () => app.setSettings({ theme: 'system' }) },
+  { id: 'quit', title: 'Quit RSExplorer', icon: 'close', enabled: () => inApp, run: () => app.saveSettings().then(() => native('quit')) },
   { id: 'settings', title: 'Settings', icon: 'sliders', keys: ['Ctrl+,'], run: () => app.custom((close) => SettingsDialog({ close }), { width: 560 }) },
   { id: 'shortcuts', title: 'Keyboard shortcuts', icon: 'keyboard', keys: ['?', 'F1'], run: () => app.custom((close) => ShortcutsDialog({ close }), { width: 640 }) },
 ];
@@ -137,7 +140,11 @@ export function handleKey(e) {
 
   const cmd = keyMap.get(c);
   if (cmd) {
-    if (isEnabled(cmd)) { e.preventDefault(); cmd.run(); }
+    if (isEnabled(cmd)) {
+      // Text selected in a preview is what Ctrl+C should copy.
+      if (c === 'Ctrl+C' && String(window.getSelection())) return;
+      e.preventDefault(); cmd.run();
+    }
     else if (['Backspace', 'Delete', 'Enter', 'Space', 'F2'].includes(c)) e.preventDefault();
     return;
   }
@@ -193,11 +200,13 @@ export function entryMenu(entries) {
   const single = entries.length === 1 ? entries[0] : null;
   const allStarred = entries.every((e) => e.star);
   const items = [];
-  items.push(item('open', { label: single?.isDir ? 'Open' : 'Open with default app' }));
+  items.push(item('open'));
+  if (single && !single.isDir) items.push(item('openOutside'), item('openWith'));
+  if (single && isEnabled(byId.runAdmin)) items.push(item('runAdmin'));
   if (entries.some((e) => e.isDir)) items.push(item('openTab'));
   if (single && !single.isDir) items.push(item('quickLook', { label: 'Quick look' }));
   if (app.otherPane && entries.length) items.push(item('openOther', { label: 'Open in other pane', disabled: !single?.isDir, onClick: () => app.otherPane.open(single.path) }));
-  items.push(SEP, item('cut'), item('copy'), item('paste', { disabled: !(app.clipboard && single?.isDir), onClick: () => app.ops.transfer(app.clipboard.paths, single.path, { move: app.clipboard.mode === 'cut' }), label: single?.isDir ? 'Paste into folder' : 'Paste' }));
+  items.push(SEP, item('cut'), item('copy'), ...(single?.isDir ? [item('paste', { disabled: false, onClick: () => app.ops.pasteInto(single.path), label: 'Paste into folder' })] : []));
   items.push(item('copyPath'), SEP);
   items.push(item('rename'));
   if (entries.length > 1) items.push(item('bulkRename'));
@@ -207,13 +216,13 @@ export function entryMenu(entries) {
   items.push({ label: 'Label', icon: 'tag', submenu: labelMenu(entries) });
   if (single?.isDir) items.push({ label: app.isPinned(single.path) ? 'Unpin from sidebar' : 'Pin to sidebar', icon: 'pin', onClick: () => (app.isPinned(single.path) ? app.unpin(single.path) : app.pin(single.path)) });
   items.push(SEP);
-  items.push({ label: 'Compress / download', icon: 'archive', submenu: [item('zip'), item('zipDownload'), ...(single && isZip(single) ? [item('extract')] : [])] });
+  items.push(item('zip'));
+  if (single && isZip(single)) items.push(item('extract'));
   if (single?.isDir) {
     items.push(item('terminal', { label: 'Open terminal here' }), item('vscode'));
-    items.push(item('indexFolder'), item('calcSizes', { label: 'Calculate folder sizes' }));
+    items.push({ label: 'What takes the space?', icon: 'pie', onClick: () => pane.showView('usage', true, single.path) });
   }
-  if (single && !single.isDir) items.push({ label: 'Download', icon: 'download', href: `/api/file/raw?path=${encodeURIComponent(single.path)}&download=1` });
-  items.push(item('reveal'), SEP, item('properties'));
+  items.push(item('winMenu', { disabled: !inApp }), SEP, item('properties'));
   if (pane.view === 'search' || pane.view === 'overview') {
     items.splice(1, 0, { label: 'Show in folder', icon: 'folder', onClick: () => app.go(parentPath(single?.path || entries[0].path), { select: entries[0].path }) });
   }
@@ -240,7 +249,7 @@ export function backgroundMenu() {
     SEP,
     item('selectAll'), item('refresh'), item('upload'),
     SEP,
-    item('terminal'), item('indexFolder'), item('properties', { label: 'Folder properties' }),
+    item('terminal'), item('winMenu', { disabled: !inApp }), item('properties', { label: 'Folder properties' }),
   ];
 }
 
@@ -251,11 +260,10 @@ export function folderNodeMenu(path, name, { pinned = false, root = false } = {}
     ...(app.paneB ? [{ label: 'Open in other pane', icon: 'split', onClick: () => app.otherPane.open(path) }] : []),
     SEP,
     pinned ? { label: 'Unpin from sidebar', icon: 'pin', onClick: () => app.unpin(path) } : { label: 'Pin to sidebar', icon: 'pin', onClick: () => app.pin(path, name) },
-    { label: 'Index for search', icon: 'database', onClick: () => app.startIndex([path]) },
     { label: 'Storage breakdown', icon: 'pie', onClick: () => app.pane.showView('usage', true, path) },
     { label: 'Open terminal here', icon: 'terminal', onClick: () => app.ops.launch('terminal', path) },
     { label: 'Copy path', icon: 'link', onClick: () => app.ops.copyPath([{ path, name }]) },
-    ...(root ? [] : [SEP, { label: 'Paste into folder', icon: 'paste', disabled: !app.clipboard, onClick: () => app.ops.transfer(app.clipboard.paths, path, { move: app.clipboard.mode === 'cut' }) }]),
+    ...(root ? [] : [SEP, { label: 'Paste into folder', icon: 'paste', onClick: () => app.ops.pasteInto(path) }]),
   ];
 }
 

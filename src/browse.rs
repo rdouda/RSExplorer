@@ -1,12 +1,11 @@
 //! Folder listing, drives, path completion, folder tree, settings and labels.
 
 use crate::common::*;
-use crate::index;
 use axum::{
     extract::{Query, State},
     response::Json,
 };
-use rusqlite::params;
+use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -72,8 +71,7 @@ pub async fn places() -> ApiResult<Json<Value>> {
                 ("Home", ""), ("Desktop", "Desktop"), ("Documents", "Documents"), ("Downloads", "Downloads"),
                 ("Pictures", "Pictures"), ("Music", "Music"), ("Videos", "Videos"),
             ] {
-                let p = if sub.is_empty() { home.clone() } else { home.join(sub) };
-                if p.is_dir() {
+                if let Some(p) = if sub.is_empty() { Some(home.clone()) } else { known_folder(sub) } {
                     quick.push(json!({ "name": name, "path": display_path(&p) }));
                 }
             }
@@ -140,10 +138,21 @@ pub async fn browse(State(st): State<St>, Query(q): Query<PathQuery>) -> ApiResu
             }
         }
 
-        // Labels and stars live in SQLite, keyed by parent folder.
+        // Folder sizes are already known to the index.
         let mut indexed = false;
+        {
+            let ix = st.idx.read();
+            if let Some(id) = ix.covers(&disp) {
+                indexed = true;
+                let sizes: HashMap<&[u8], u64> = ix.children(id).map(|c| &ix.nodes[c as usize]).filter(|n| n.is_dir()).map(|n| (ix.lower(n), n.size)).collect();
+                for e in entries.iter_mut().filter(|e| e.is_dir && !e.link) {
+                    e.dir_size = sizes.get(crate::fsindex::fold(&e.name).as_bytes()).copied();
+                }
+            }
+        }
+
+        // Labels and stars live in SQLite, keyed by parent folder.
         if let Ok(conn) = open_db(&st.db_path) {
-            indexed = index::is_indexed(&conn, &disp);
             if let Ok(mut stmt) = conn.prepare("SELECT path_lower, color, star FROM labels WHERE parent_lower = ?1") {
                 let map: HashMap<String, (Option<String>, bool)> = stmt
                     .query_map(params![key_of(&disp)], |r| {
@@ -328,4 +337,51 @@ pub async fn set_labels(State(st): State<St>, Json(req): Json<LabelReq>) -> ApiR
         Ok(Json(json!({ "ok": true })))
     })
     .await
+}
+
+fn below(conn: &Connection, path: &str, sql: &str) {
+    let k = key_of(path);
+    let (lo, hi) = prefix_range(&with_sep(&k));
+    let _ = conn.execute(&format!("{sql} WHERE path_lower = ?1 OR (path_lower >= ?2 AND path_lower < ?3)"), params![k, lo, hi]);
+}
+
+/// Labels follow files that are deleted, moved or renamed through the app.
+pub fn labels_deleted(conn: &Connection, path: &str) { below(conn, path, "DELETE FROM labels") }
+
+pub fn labels_moved(conn: &Connection, from: &str, to: &str) {
+    if from == to { return; }
+    let (fk, tk) = (key_of(from), key_of(to));
+    if fk != tk { labels_deleted(conn, to); }
+    let (lo, hi) = prefix_range(&with_sep(&fk));
+    let rows: Vec<(String, String)> = conn
+        .prepare("SELECT path, path_lower FROM labels WHERE path_lower = ?1 OR (path_lower >= ?2 AND path_lower < ?3)")
+        .and_then(|mut s| s.query_map(params![fk, lo, hi], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.flatten().collect()))
+        .unwrap_or_default();
+    for (path, key) in rows {
+        let tail: String = path.chars().skip(from.chars().count()).collect();
+        let new = format!("{to}{tail}");
+        let parent = parent_of(&new).map(|p| key_of(&p)).unwrap_or_default();
+        let _ = conn.execute("UPDATE labels SET path = ?1, path_lower = ?2, parent_lower = ?3 WHERE path_lower = ?4", params![new, key_of(&new), parent, key]);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_follow_moves() {
+        let c = Connection::open_in_memory().unwrap();
+        init_db(&c).unwrap();
+        for p in ["C:\\A\\Été", "C:\\A\\Été\\x.txt", "C:\\A\\Été2"] {
+            c.execute("INSERT INTO labels (path, path_lower, parent_lower, color) VALUES (?1, ?2, '', 'red')", params![p, key_of(p)]).unwrap();
+        }
+        labels_moved(&c, "C:\\A\\Été", "D:\\B");
+        let all: Vec<(String, String)> = c.prepare("SELECT path, parent_lower FROM labels ORDER BY path").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().flatten().collect();
+        assert_eq!(all[0].0, "C:\\A\\Été2");
+        assert_eq!(all[1], ("D:\\B".into(), "d:\\".into()));
+        assert_eq!(all[2], ("D:\\B\\x.txt".into(), "d:\\b".into()));
+        labels_deleted(&c, "d:\\b");
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM labels", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
 }

@@ -1,6 +1,8 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact.js';
 import { get, rawUrl, thumbUrl } from '../lib/api.js';
 import { Icon, EntryIcon, FileIcon, FolderIcon, previewKind } from '../lib/icons.js';
+import { app } from '../state/app.js';
+import { Player } from './player.js';
 import { highlight } from '../lib/highlight.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { clamp, cls, fmtBytes, fmtDuration, parentPath, plural } from '../lib/util.js';
@@ -171,11 +173,22 @@ function ArchivePreview({ e, large }) {
 
 /* -------------------------------------- media ----------------------------------- */
 
-function MediaPreview({ e, kind, large, onMeta }) {
+function MediaPreview({ e, kind, large, onMeta, onUnplayable }) {
+  const [bad, setBad] = useState(false);
+  if (large) return html`<${Player} e=${e} kind=${kind} onMeta=${onMeta} onUnplayable=${onUnplayable} />`;
+  if (bad) return html`<${PicturePreview} e=${e} />`;
   const src = rawUrl(e.path);
   const meta = (ev) => onMeta && onMeta({ duration: ev.currentTarget.duration, w: ev.currentTarget.videoWidth, h: ev.currentTarget.videoHeight });
-  if (kind === 'video') return html`<video class="pv-media" src=${src} controls preload="metadata" onLoadedMetadata=${meta} playsinline></video>`;
+  // Plays silently as soon as the file is selected; a click opens it with sound.
+  if (kind === 'video') return html`<div class="pv-vid" onClick=${() => app.ops.open(e)} title="Click to play with sound"><video class="pv-media" src=${src} poster=${thumbUrl(e, 640)} muted loop autoplay=${app.settings.autoplay} preload="metadata" onLoadedMetadata=${meta} onError=${() => setBad(true)} playsinline></video><${Icon} n="play" size=${20} class="vplay" /></div>`;
   return html`<div class="pv-audio"><${FileIcon} ext=${e.ext} size=${large ? 120 : 84} /><audio src=${src} controls preload="metadata" onLoadedMetadata=${meta}></audio></div>`;
+}
+
+/** The thumbnail Windows has for a file we cannot show ourselves. */
+function PicturePreview({ e, large, fallback }) {
+  const [bad, setBad] = useState(false);
+  if (bad) return fallback || html`<div class="pv-state"><${EntryIcon} e=${e} size=${large ? 96 : 72} /><p>No preview for this file type.</p></div>`;
+  return html`<div class=${cls('pv-img', large && 'large')}><img src=${thumbUrl(e, large ? 1024 : 640)} alt=${e.name} draggable="false" onError=${() => setBad(true)} /></div>`;
 }
 
 /* ------------------------------------- folders ----------------------------------- */
@@ -189,7 +202,7 @@ function FolderPreview({ e }) {
 
 /* ------------------------------------- entry point -------------------------------- */
 
-export function Preview({ e, large = false, onMeta }) {
+export function Preview({ e, large = false, onMeta, onUnplayable }) {
   if (e.isDir) return html`<${FolderPreview} e=${e} />`;
   const kind = previewKind(e);
   if (kind === 'image') {
@@ -197,8 +210,9 @@ export function Preview({ e, large = false, onMeta }) {
       : html`<div class="pv-img"><img src=${e.ext === 'svg' || e.ext === 'ico' ? rawUrl(e.path) : thumbUrl(e, 640)} alt=${e.name} draggable="false"
           onLoad=${(ev) => e.ext === 'svg' && onMeta && onMeta({ w: ev.currentTarget.naturalWidth, h: ev.currentTarget.naturalHeight })} onError=${(ev) => { ev.currentTarget.style.display = 'none'; }} /></div>`;
   }
-  if (kind === 'video' || kind === 'audio') return html`<${MediaPreview} e=${e} kind=${kind} large=${large} onMeta=${onMeta} />`;
-  if (kind === 'pdf') return large ? html`<iframe class="pv-pdf" src=${rawUrl(e.path)} title=${e.name}></iframe>` : html`<div class="pv-state"><${FileIcon} ext="pdf" size=${84} /><p>Press <kbd>Space</kbd> to read this PDF.</p></div>`;
+  if (kind === 'video' || kind === 'audio') return html`<${MediaPreview} e=${e} kind=${kind} large=${large} onMeta=${onMeta} onUnplayable=${onUnplayable} />`;
+  if (kind === 'picture') return html`<${PicturePreview} e=${e} large=${large} />`;
+  if (kind === 'pdf') return large ? html`<iframe class="pv-pdf" src=${rawUrl(e.path)} title=${e.name}></iframe>` : html`<${PicturePreview} e=${e} fallback=${html`<div class="pv-state"><${FileIcon} ext="pdf" size=${84} /><p>Press <kbd>Space</kbd> to read this PDF.</p></div>`} />`;
   if (kind === 'archive') return html`<${ArchivePreview} e=${e} large=${large} />`;
   if (kind === 'csv') return html`<${CsvPreview} e=${e} large=${large} />`;
   if (kind === 'text' || kind === 'markdown' || kind === 'json') return html`<${TextPreview} e=${e} large=${large} onMeta=${onMeta} />`;

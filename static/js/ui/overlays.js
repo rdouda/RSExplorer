@@ -6,10 +6,24 @@ import { cls, fmtBytes, fmtDate, plural, baseName } from '../lib/util.js';
 
 /* ---------------------------------- context menu ---------------------------------- */
 
-function MenuList({ items, onRun, depth = 0 }) {
+/** `keys` is true for the one menu the keyboard acts on; `back` returns to the parent. */
+function MenuList({ items, onRun, depth = 0, keys = true, back }) {
   const [open, setOpen] = useState(null);
   const [active, setActive] = useState(-1);
-  const flip = useRef(false);
+  const [inSub, setInSub] = useState(false);
+  const box = useRef(null);
+  // A menu scrolls when it is long, which would clip a submenu placed inside it. So submenus
+  // are placed on the screen: beside their item, on whichever side has room.
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!depth || !el) return;
+    const item = el.parentElement.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+    const right = item.right + 2, left = item.left - w - 2;
+    el.style.left = `${right + w <= innerWidth - 8 ? right : Math.max(8, left)}px`;
+    el.style.top = `${Math.max(8, Math.min(item.top - 6, innerHeight - h - 8))}px`;
+    el.style.visibility = 'visible';
+  }, []);
+  useLayoutEffect(() => { if (depth && keys && active < 0) setActive(real[0] ?? -1); }, [keys]);
   const run = (it) => { if (it.disabled || it.submenu) return; onRun(it); };
   const real = items.map((it, i) => (it.type === 'sep' || it.header ? -1 : i)).filter((i) => i >= 0);
   const key = (e) => {
@@ -23,15 +37,16 @@ function MenuList({ items, onRun, depth = 0 }) {
       const it = items[active];
       if (!it) return;
       e.preventDefault(); e.stopPropagation();
-      if (it.submenu) setOpen(active); else if (k === 'Enter') run(it);
-    } else if (k === 'ArrowLeft' && depth > 0) { e.preventDefault(); e.stopPropagation(); setOpen(null); }
+      if (it.submenu && !it.disabled) { setOpen(active); setInSub(true); } else if (k === 'Enter') run(it);
+    } else if (k === 'ArrowLeft' && depth > 0) { e.preventDefault(); e.stopPropagation(); back(); }
   };
-  useEffect(() => {
-    if (depth) return;
+  // Before the next paint, so quick key presses never meet an outdated handler.
+  useLayoutEffect(() => {
+    if (!keys || inSub) return;
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
   });
-  return html`<div class=${cls('menu', depth > 0 && 'sub')} role="menu" onContextMenu=${(e) => e.preventDefault()}>
+  return html`<div class=${cls('menu', depth > 0 && 'sub')} role="menu" ref=${box} onContextMenu=${(e) => e.preventDefault()} onScroll=${(e) => { if (e.target === box.current) setOpen(null); }}>
     ${items.map((it, i) => {
       if (it.type === 'sep') return html`<div class="m-sep" role="separator"></div>`;
       if (it.header) return html`<div class="m-head">${it.label}</div>`;
@@ -42,10 +57,10 @@ function MenuList({ items, onRun, depth = 0 }) {
         ${it.shortcut && html`<kbd>${it.shortcut}</kbd>`}
         ${it.submenu && html`<${Icon} n="chevR" size=${12} class="m-sub" />`}`;
       const c = cls('m-item', it.disabled && 'dis', it.danger && 'danger', (active === i || open === i) && 'on');
-      const sub = open === i && it.submenu && html`<${MenuList} items=${it.submenu} onRun=${onRun} depth=${depth + 1} />`;
+      const sub = open === i && it.submenu && html`<${MenuList} items=${it.submenu} onRun=${onRun} depth=${depth + 1} keys=${inSub} back=${() => { setInSub(false); setOpen(null); }} />`;
       return it.href && !it.disabled
         ? html`<a class=${c} role="menuitem" href=${it.href} download onMouseEnter=${() => { setActive(i); setOpen(null); }} onClick=${() => onRun({ onClick: null })}>${body}</a>`
-        : html`<div class=${c} role="menuitem" aria-disabled=${!!it.disabled} onMouseEnter=${() => { setActive(i); setOpen(it.submenu ? i : null); }} onClick=${() => run(it)}>${body}${sub}</div>`;
+        : html`<div class=${c} role="menuitem" aria-disabled=${!!it.disabled} onMouseEnter=${() => { setActive(i); setInSub(false); setOpen(it.submenu && !it.disabled ? i : null); }} onClick=${(e) => { e.stopPropagation(); run(it); }}>${body}${sub}</div>`;
     })}
   </div>`;
 }
@@ -73,7 +88,7 @@ export function ContextMenu() {
   }, [m]);
   if (!m) return null;
   const onRun = (it) => { app.closeMenu(); if (it.onClick) setTimeout(() => it.onClick(), 0); };
-  return html`<div class="menu-host" ref=${ref} style=${{ left: `${pos.x}px`, top: `${pos.y}px`, maxHeight: m.maxHeight ? `${m.maxHeight}px` : undefined }}>
+  return html`<div class="menu-host" ref=${ref} style=${{ left: `${pos.x}px`, top: `${pos.y}px`, maxHeight: m.maxHeight ? `${m.maxHeight}px` : 'calc(100vh - 16px)' }}>
     <${MenuList} items=${m.items} onRun=${onRun} /></div>`;
 }
 
@@ -183,7 +198,9 @@ export function TasksPanel() {
   useEmit(app);
   useEffect(() => {
     const t = setInterval(() => {
-      const long = app.activeJobs.some((j) => j.local || (Date.now() / 1000 - j.startedAt >= 1));
+      // The clean-up page shows its own progress; no need to say it twice.
+      const shown = (j) => ['duplicates', 'cleanup'].includes(j.kind) && app.visiblePanes().some((p) => p.view === 'cleanup');
+      const long = app.activeJobs.filter((j) => !shown(j)).some((j) => j.local || (Date.now() / 1000 - j.startedAt >= 1));
       if (long && !app.tasksOpen && !app._tasksDismissed) { app.tasksOpen = true; app.emit(); }
       if (!app.activeJobs.length) app._tasksDismissed = false;
     }, 500);
@@ -202,9 +219,9 @@ export function TasksPanel() {
         const pct = j.bytesTotal > 0 ? j.bytesDone / j.bytesTotal : j.total > 0 ? j.done / j.total : 0;
         return html`<div key=${j.id} class=${cls('task', j.state)}>
           <${Icon} n=${KIND_ICON[j.kind] || 'clock'} size=${16} />
-          <div class="task-main"><div class="task-t">${j.title}</div>
+          <div class="task-main"><div class="task-t" title=${j.title}>${j.title}</div>
             ${j.state === 'running' && html`<div class="bar"><i style=${{ width: `${Math.min(100, Math.round(pct * 100))}%` }} class=${pct === 0 ? 'ind' : ''}></i></div>
-              <div class="task-s">${j.current ? html`<span class="ell" dir="auto">${j.current}</span>` : ''}<span>${j.bytesTotal > 0 ? `${fmtBytes(j.bytesDone)} of ${fmtBytes(j.bytesTotal)}` : j.total ? `${j.done} of ${j.total}` : ''}</span></div>`}
+              <div class="task-s run"><span class="ell" title=${j.current}>${j.current}</span><span class="n">${j.bytesTotal > 0 ? `${fmtBytes(j.bytesDone)} of ${fmtBytes(j.bytesTotal)}` : j.total ? `${j.done} of ${j.total}` : ''}</span></div>`}
             ${j.state === 'error' && html`<div class="task-s err">${j.error || 'Failed'}</div>`}
             ${j.state === 'done' && html`<div class="task-s">${j.error ? j.error : 'Finished'}</div>`}
             ${j.state === 'cancelled' && html`<div class="task-s">Cancelled</div>`}</div>

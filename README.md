@@ -1,83 +1,117 @@
 # RSExplorer
 
-A fast, local file explorer for Windows, macOS and Linux. A small Rust server does the
-filesystem work; the interface is a no-build Preact app that runs in your browser (or as an
-installed app window). Everything stays on your machine and listens on `127.0.0.1` only.
+A file explorer for Windows that replaces Windows Explorer: instant search across the whole PC,
+folder sizes everywhere, videos and pictures that open the moment you click them, and a clean-up
+page that knows what is safe to remove.
 
+## Install
+
+Build the installer (needs [Rust](https://rustup.rs) and nothing else):
+
+```powershell
+.\build.ps1
 ```
-cargo run --release            # then open http://127.0.0.1:8787
-cargo run --release -- --open  # …and open the browser for you
-PORT=9000 cargo run --release  # use another port
-```
 
-A release build embeds the whole UI into the executable, so `target/release/rsexplorer`
-(`.exe` on Windows) is a single file you can copy anywhere. Debug builds read `static/`
-from disk, so UI edits show up on refresh without recompiling.
+This creates `dist\RSExplorer-Setup.exe`. It installs for the current user, needs no administrator
+rights, and can make RSExplorer the program that opens folders and answers Win+E. Uninstall from
+*Installed apps* in Windows Settings; folders then open in Windows Explorer again.
 
-**Tip:** in Chrome or Edge use *Install page as app* (or run `chrome --app=http://127.0.0.1:8787`)
-to get a standalone window where Ctrl+T and Ctrl+W manage tabs instead of the browser.
+The installer is not code-signed, so Windows SmartScreen may ask once: *More info*, *Run anyway*.
 
 ## What it does
 
-**Browsing**
-- Tabs, plus a second pane for two-folder work (`Ctrl+\`). Breadcrumbs with sibling-folder menus, editable
-  address bar with autocomplete, back/forward/up (mouse buttons too), lazy folder tree, pinned folders.
-- Details, compact and icon views. Lists are virtualised: a folder with 50,000 entries scrolls smoothly.
-  Group by type, date, size or name; resizable columns; optional folder sizes.
-- Thumbnails for JPEG, PNG, GIF, WebP and BMP (EXIF-rotated, cached on disk). File icons are tinted by type.
-- Folders refresh themselves when something changes on disk.
+**Search**
+- `Ctrl+K` in the app, or `Ctrl+Alt+Space` in any program: files, folders, programs and commands,
+  as you type. The best match comes first; files you open often rank higher, files that belong to
+  apps rank lower.
+- Every word may match the name or a folder above it: `work invoice`. Narrow down with `type:video`,
+  `.pdf`, `size:>1gb`, `modified:week`, `in:downloads`, `-draft`, `"exact words"`.
+- Search inside files, plain text or regex.
 
-**Previews** (details pane, or Space for Quick Look)
-- Images with zoom and pan, video and audio, PDFs, syntax-highlighted code with line numbers, Markdown, JSON,
-  CSV tables, ZIP contents, and a hex view for anything else.
+**Preview**
+- Double-click a video, song, picture or PDF and it opens at once, in the window. Videos continue
+  where you left off. `Enter` hands the file to the default program instead.
+- `Space` previews anything: code, Markdown, CSV, JSON, ZIP contents, hex.
+- Rest the mouse on a video tile and move sideways to skim through it.
+- Thumbnails for everything Windows has one for.
 
-**File operations**
-- Copy, cut, paste, drag and drop (same drive moves, other drive copies, Ctrl forces copy), rename in place,
-  bulk rename with live preview, new folder/file, ZIP and extract, upload by dropping files or folders from the OS.
-- Everything slow runs as a background job with progress and cancel. Conflicts ask once: replace, skip or keep both.
-- Delete goes to the Recycle Bin/Trash. **Undo and redo** (`Ctrl+Z` / `Ctrl+Y`) cover rename, move, copy, create, delete
-  (restores from the Recycle Bin on Windows and Linux) and compress.
-- Colour labels and stars on any file or folder, searchable.
+**Everyday work**
+- Tabs, two panes, breadcrumbs, folder tree, pinned folders, colour labels and stars.
+- Copy and paste with every other program, drag files in and out, paste a screenshot as a file.
+- Undo and redo for rename, move, copy, create, delete and compress. Bulk rename with preview.
+- The full Windows right-click menu under *More Windows options*, for 7-Zip, Git and the rest.
 
-**Search and analysis** (built on a SQLite index you choose to build)
-- `Ctrl+K` palette: files, folders you visit, and every command, fuzzy-matched. Prefix `>` for commands only.
-- Name search with relevance ranking, `-exclude`, `"exact phrases"`, and filters for type, size, date and label.
-- Search inside files (plain text or regex) without needing an index.
-- Storage analyzer: an interactive treemap of any folder. Duplicate finder (grouped by size, then confirmed
-  with SHA-256), largest files, empty folders.
-- Properties with MD5/SHA-1/SHA-256 checksums.
+**Storage**
+- Every folder shows its size, all the time.
+- *Overview*: what fills each drive, the biggest folders and files, and what grew in the last week.
+- *Storage*: a two-level map of any folder, coloured by what is inside.
+- *Cleanup*: caches and temporary files in one click; installers, unpacked archives, build files of
+  idle projects, old downloads, forgotten large files and duplicates to look through.
 
-Press `?` in the app for every keyboard shortcut.
+Press `?` for all keyboard shortcuts.
 
-## Layout
+## How the index works
+
+There is nothing to configure. All fixed drives are indexed, except Windows' own files. Contents of
+package and cache folders (`node_modules`, `.git`, browser caches…) are measured but not listed.
+
+- The index is a compact tree in memory (`fsindex.rs`), saved to one file. A search is a parallel
+  scan of all names.
+- One watcher per drive waits for change notifications from Windows, so a new file is searchable
+  after a second or two and an idle PC costs nothing.
+- Two background threads do the reading, at the lowest CPU and disk priority. The first pass uses
+  up to one core: a few minutes per million files on an SSD, much longer on a
+  hard disk. Your own folders come first. Later passes use up to a quarter of one core, or more when you are away. It stops for
+  full-screen games and battery saver.
+- USB disks are indexed while connected but not watched, so *Safely remove* keeps working.
+
+## What cleanup will and will not do
+
+- *Safe to remove* only covers folders the app works out itself: temporary files older than two
+  days and older than the last restart, browser and app caches recognised by their layout, shader
+  caches, package download caches, crash dumps. These are deleted for good. Apps that are running
+  are skipped, and links are never followed.
+- Everything else is a suggestion about your own files. Nothing is ticked for you, and what you pick
+  goes to the Recycle Bin. Files that belong to programs, games and code projects are left out.
+- Duplicates are compared by content (SHA-256). One copy always stays.
+
+## Development
+
+```
+cargo run                       # debug build; reads static/ from disk, so Ctrl+R shows UI edits
+cargo run -- --serve            # no window: prints an address to open in a browser
+cargo test
+```
+
+`RSX_DATA_DIR` points the app at another data folder. Other switches: `--no-index`, `--port=9000`,
+`--hidden`, `--quit`, and a path to open.
 
 ```
 src/
-  main.rs      router, request guard, embedded assets
-  common.rs    state, errors, path helpers, background job registry
-  browse.rs    listing, drives, autocomplete, folder tree, settings, labels
-  index.rs     SQLite schema, indexer, search, stats, live index patching
-  files.rs     raw streaming (Range/ETag), previews, thumbnails, hashes, upload, OS launchers
-  ops.rs       copy/move/delete/rename/zip/extract jobs, Recycle Bin restore
-  analyze.rs   folder sizes, usage, duplicates, empty folders, content search
-static/
-  index.html, css/, fonts/ (IBM Plex, bundled), vendor/preact.js (Preact + htm, ~13 KB)
-  js/lib/      api client, icons, highlighter, markdown, fuzzy match, helpers
-  js/state/    app + pane controllers, file operations, command registry and shortcuts
-  js/ui/       components
+  main.rs         start-up
+  app.rs          command line, single instance, uninstall
+  shell.rs        borderless window, tray, global hotkey, drag and drop with other programs
+  sys.rs          everything else that calls Windows: clipboard, thumbnails, drives, shell menu
+  integration.rs  registry entries for folders, Win+E, right-click menu (shared with the installer)
+  server.rs       routes and request guard
+  fsindex.rs      the in-memory index
+  indexer.rs      crawler, watchers, pacing
+  search.rs       query language and ranking
+  analyze.rs      storage map, overview, duplicates, search inside files
+  cleanup.rs      clean-up suggestions
+  browse.rs, files.rs, ops.rs   folders, file contents, copy/move/delete jobs
+static/           the UI: Preact, no build step
+installer/        RSExplorer-Setup.exe
 ```
 
-There is no build step and no Node dependency. Edit a file in `static/` and refresh.
+## Security
 
-## Safety
-
-The API only answers requests whose `Host` is this server (defeats DNS rebinding), and every
-state-changing request must carry an `X-Requested-With` header, which other websites cannot send
-cross-origin. Local HTML and SVG files are served with a `sandbox` CSP so a previewed page can never call the API.
-Archives are extracted with zip-slip protection, and moving a folder into itself is refused.
+The UI talks to a server on 127.0.0.1. Every request needs a secret that changes on each start and
+is only given to the app's own window, so web pages, other programs and other users of the PC get
+nothing. Local HTML and SVG files are previewed in a sandbox. Archives are extracted with zip-slip
+protection.
 
 ## Data
 
-Settings, labels and the search index live in one SQLite file (`%LOCALAPPDATA%\rsexplorer\index.db`
-on Windows, `~/.local/share/rsexplorer/index.db` elsewhere). Thumbnails are cached beside it and pruned
-after 45 days. Deleting that folder resets the app; your files are never touched by it.
+Settings, labels, the index and the thumbnail cache live in `%LOCALAPPDATA%\rsexplorer`. Deleting
+that folder resets the app.

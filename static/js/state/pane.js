@@ -109,7 +109,6 @@ export class Pane extends Emitter {
         this.dirSizes = new Map();
         this.scrollTop = 0;
         this.app.noteVisit(d.path);
-        this.app.revealInTree(d.path);
       } else {
         // Keep selection across silent refreshes, dropping vanished items.
         const names = new Set(d.entries.map((e) => e.path));
@@ -229,7 +228,7 @@ export class Pane extends Emitter {
     if (this.sel.size) this.sel = new Set([...this.sel].filter((p) => this.map.has(p)));
   }
 
-  sizeOf(e) { return e.isDir ? (this.dirSizes.get(e.path) ?? -1) : e.size; }
+  sizeOf(e) { return e.isDir ? (this.dirSizes.get(e.path) ?? e.dirSize ?? -1) : e.size; }
 
   sorted(list) {
     const dir = this.sortDir;
@@ -276,16 +275,27 @@ export class Pane extends Emitter {
   }
 
   setSort(key, toggle = true) {
+    if (this.view === 'search' && this.search) {
+      // Best match first, until a column is clicked. A third click goes back to best match.
+      const s = this.search, k = sortParam(key), up = key === 'name' || key === 'type' ? 1 : -1;
+      if (s.sort !== k) { s.sort = k; s.sortKey = key; s.sortDir = up; } else if (toggle && s.sortDir === up) s.sortDir = -up; else { s.sort = ''; s.sortKey = ''; }
+      this.runSearch(); return;
+    }
     if (this.sortKey === key && toggle) this.sortDir = -this.sortDir;
     else { this.sortKey = key; this.sortDir = key === 'name' || key === 'type' ? 1 : -1; }
     this.app.setSettings({ sortKey: this.sortKey, sortDir: this.sortDir });
-    if (this.view === 'search' && this.search) { this.runSearch(); return; }
     this.derive();
     this.emit();
   }
-  setSortDir(dir) { this.sortDir = dir; this.app.setSettings({ sortDir: dir }); if (this.view === 'search') this.runSearch(); else { this.derive(); this.emit(); } }
+  setSortDir(dir) { this.sortDir = dir; this.app.setSettings({ sortDir: dir }); this.derive(); this.emit(); }
   setView(mode) { this.viewMode = mode; this.app.setSettings({ viewMode: mode }); this.emit(); }
   setGroup(g) { this.groupBy = g; this.app.setSettings({ groupBy: g }); this.derive(); this.emit(); }
+  /** From the filter box to the full search, taking the typed text along. */
+  searchFromFilter(scope = 'here') {
+    const q = this.filter.trim(), base = this.path;
+    this.filter = '';
+    this.openSearch({ q, base, scope, run: true });
+  }
   setFilter(s) { this.filter = s; this.derive(); this.emit(); }
 
   async calcSizes() {
@@ -384,7 +394,6 @@ export class Pane extends Emitter {
     this.error = null;
     this.sel = new Set();
     if (push) this._push('view:search');
-    this.sortKey = this.sortKey === 'name' ? 'name' : this.sortKey;
     this.derive();
     this.app.layoutChanged();
     this.emit();
@@ -401,7 +410,7 @@ export class Pane extends Emitter {
 
   runSearchSoon() {
     clearTimeout(this._st);
-    this._st = setTimeout(() => this.runSearch(), 220);
+    this._st = setTimeout(() => this.runSearch(), this.search?.mode === 'content' ? 260 : 60);
   }
 
   async runSearch() {
@@ -427,11 +436,10 @@ export class Pane extends Emitter {
         const r = await get('/api/search', {
           q: s.q, ext: exts.join(','), kind: s.kindOnly, minSize: size.min, maxSize: size.max, days: s.days,
           scope: s.scope === 'here' ? s.base : '', label: s.label, star: s.star,
-          sort: s.q && this.sortKey === 'name' && this.sortDir === 1 && !this.userSorted ? 'relevance' : sortParam(this.sortKey),
-          dir: this.sortDir > 0 ? 'asc' : 'desc', limit: 2000,
+          sort: s.sort || '', dir: s.sortDir > 0 ? 'asc' : 'desc', limit: 1000,
         });
         if (tok !== this._stok) return;
-        s.results = r.entries; s.total = r.total; s.totalSize = r.totalSize; s.tookMs = r.tookMs;
+        s.live = r.live; s.results = r.entries; s.total = r.total; s.totalSize = r.totalSize; s.tookMs = r.tookMs;
         this.derive();
       }
     } catch (e) {

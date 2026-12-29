@@ -1,4 +1,4 @@
-import { html, useState } from '/vendor/preact.js';
+import { html, useEffect, useState } from '/vendor/preact.js';
 import { app } from '../state/app.js';
 import { useEmit } from '../lib/store.js';
 import { Icon, FolderIcon, LABELS, labelName } from '../lib/icons.js';
@@ -7,38 +7,42 @@ import { folderNodeMenu, runCommand } from '../state/commands.js';
 
 function dropHandlers(path, setDrop) {
   return {
-    onDragOver: (e) => { if (app.drag || e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move'; setDrop(path); } },
+    onDragOver: (e) => { if (app.drag || e.dataTransfer.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = e.ctrlKey || !app.drag ? 'copy' : 'move'; setDrop(path); } },
     onDragLeave: () => setDrop(null),
     onDrop: (e) => {
       setDrop(null);
       e.preventDefault(); e.stopPropagation();
       if (app.drag) { const paths = app.drag.paths; app.drag = null; app.ops.drop(paths, path, e); }
-      else if (e.dataTransfer.files?.length) app.ops.uploadDrop(e.dataTransfer, path);
+      else if (e.dataTransfer.types.includes('Files')) app.ops.dropFiles(e, path);
     },
   };
 }
 
-function Node({ path, name, depth = 0, icon, drive, hasChildren = true, hidden, root }) {
+/** `top` is the entry of the section this node hangs below: the user's folder or a drive. */
+function Node({ path, name, top = path, depth = 0, icon, drive, hasChildren = true, hidden, root }) {
   useEmit(app);
   const [drop, setDrop] = useState(false);
   const pane = app.pane;
-  const open = app.tree.expanded.has(path);
+  const open = app.isOpen(top, path);
   const kids = app.tree.kids.get(path);
   const loading = app.tree.loading.has(path);
-  const active = pane.cwd && samePath(pane.cwd, path);
+  const at = app.treeFocus();
+  const here = at && at.top === top && samePath(at.path, path);
+  useEffect(() => { if (open && !kids && !loading) app.loadKids(path); }, [open, kids, loading]);
+  const toggle = () => app.toggleExpand(top, path);
   const visibleKids = kids?.filter((d) => app.settings.showHidden || !d.hidden);
   return html`<div class="tn" role="treeitem" aria-expanded=${hasChildren ? open : undefined}>
-    <div class=${cls('tn-row', active && 'on', drop && 'drop-on', hidden && 'is-hidden')} style=${{ paddingLeft: `${8 + depth * 14}px` }}
+    <div class=${cls('tn-row', here && (at.exact ? 'on' : 'near'), drop && 'drop-on', hidden && 'is-hidden')} style=${{ paddingLeft: `${8 + depth * 14}px` }}
       onClick=${() => app.go(path)} onAuxClick=${(e) => { if (e.button === 1) { e.preventDefault(); app.newTab(path, { activate: false }); } }}
       onContextMenu=${(e) => { e.preventDefault(); app.showMenu(e.clientX, e.clientY, folderNodeMenu(path, name, { pinned: app.isPinned(path), root })); }}
-      onDblClick=${() => hasChildren && app.toggleExpand(path)} title=${path} ...${dropHandlers(path, (v) => setDrop(!!v))}>
-      <button class=${cls('tn-chev', !hasChildren && 'none')} tabIndex="-1" aria-label=${open ? 'Collapse' : 'Expand'} onClick=${(e) => { e.stopPropagation(); app.toggleExpand(path); }}>
+      onDblClick=${() => hasChildren && toggle()} title=${path} ...${dropHandlers(path, (v) => setDrop(!!v))}>
+      <button class=${cls('tn-chev', !hasChildren && 'none')} tabIndex="-1" aria-label=${open ? 'Collapse' : 'Expand'} onClick=${(e) => { e.stopPropagation(); toggle(); }} onDblClick=${(e) => e.stopPropagation()}>
         ${loading ? html`<span class="spin sm"></span>` : html`<${Icon} n=${open ? 'chevD' : 'chevR'} size=${12} />`}</button>
       ${icon || html`<${FolderIcon} size=${18} name=${name} />`}
       <span class="tn-name" dir="auto">${name}</span>
     </div>
     ${drive && html`<div class="drive-bar" style=${{ marginLeft: `${34 + depth * 14}px` }} title=${`${fmtBytes(drive.free)} free of ${fmtBytes(drive.total)}`}><i style=${{ width: `${Math.round((1 - drive.free / drive.total) * 100)}%` }} class=${(1 - drive.free / drive.total) > 0.9 ? 'full' : ''}></i></div>`}
-    ${open && visibleKids && html`<div role="group">${visibleKids.map((d) => html`<${Node} key=${d.path} path=${d.path} name=${d.name} depth=${depth + 1} hasChildren=${d.hasChildren} hidden=${d.hidden} />`)}</div>`}
+    ${open && visibleKids && html`<div role="group">${visibleKids.map((d) => html`<${Node} key=${d.path} path=${d.path} name=${d.name} top=${top} depth=${depth + 1} hasChildren=${d.hasChildren} hidden=${d.hidden} />`)}</div>`}
   </div>`;
 }
 
@@ -109,9 +113,23 @@ export function Sidebar() {
       </section>
       <${Labels} />
     </div>
+    <${IndexStatus} />
     <div class="side-foot">
+      <button class="tb" title="Settings (Ctrl+,)" aria-label="Settings" onClick=${() => runCommand('settings')}><${Icon} n="sliders" /></button>
       <button class="tb" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" onClick=${() => runCommand('shortcuts')}><${Icon} n="keyboard" /></button>
-      <button class="tb" title="Settings" aria-label="Settings" onClick=${() => runCommand('settings')}><${Icon} n="sliders" /></button>
+      <button class="tb" title=${app.isDark ? 'Switch to light' : 'Switch to dark'} aria-label="Switch between light and dark" onClick=${() => app.setSettings({ theme: app.isDark ? 'light' : 'dark' })}><${Icon} n=${app.isDark ? 'sun' : 'moon'} /></button>
     </div>
   </aside>`;
+}
+
+/** One quiet line about the search index; a progress bar only while it learns the PC. */
+function IndexStatus() {
+  const ix = app.index;
+  if (!ix) return null;
+  const first = ix.phase === 'first', n = ix.files.toLocaleString();
+  const why = { game: 'Paused while a full-screen app runs', battery: 'Paused to save battery', user: 'Paused' }[ix.resting];
+  const text = why || (first ? `Learning your files, ${Math.round(ix.progress * 100)}%` : ix.phase === 'catchup' ? 'Checking for changes' : 'Search is up to date');
+  return html`<button class="ixs" title=${`${n} files searchable. ${ix.current && app.indexBusy ? `Now in ${ix.current}` : 'Updates by itself as files change.'}`} onClick=${() => app.pane.showView('overview')}>
+    <i class=${cls('dot', why ? 'rest' : app.indexBusy ? 'busy' : 'ok')}></i><span><b>${text}</b><small>${n} files</small></span>
+    ${first && html`<div class="bar"><i style=${{ width: `${Math.max(2, ix.progress * 100)}%` }}></i></div>`}</button>`;
 }

@@ -1,6 +1,7 @@
 import { Emitter } from '../lib/store.js';
 import { get, post, put } from '../lib/api.js';
-import { baseName, debounce, isInside, pathSegments, samePath, uid } from '../lib/util.js';
+import { inApp, native } from '../lib/native.js';
+import { baseName, debounce, isInside, samePath, stored, uid } from '../lib/util.js';
 import { Pane } from './pane.js';
 import { Ops } from './ops.js';
 
@@ -11,8 +12,8 @@ const DEFAULTS = {
   cols: { ctime: false, mtime: true, type: true, size: true },
   colW: { mtime: 160, ctime: 160, type: 140, size: 96, loc: 260 },
   sidebarOpen: true, sidebarW: 248, detailsOpen: true, detailsW: 328,
-  pins: null, recents: [], tabs: [], activeTab: 0, split: false, splitPath: null, expanded: [],
-  searchHistory: [], indexIgnore: ['node_modules', '.git'], indexSkipHidden: false,
+  pins: null, recents: [], tabs: [], activeTab: 0, split: false, splitPath: null, treeOpen: [],
+  searchHistory: [], openInside: true, autoplay: true, closeToTray: true, hotkey: true, trayHint: false,
 };
 
 class App extends Emitter {
@@ -21,7 +22,7 @@ class App extends Emitter {
     this.settings = structuredClone(DEFAULTS);
     this.ready = false;
     this.drives = []; this.places = []; this.home = null; this.platform = 'windows'; this.sep = '\\';
-    this.roots = []; this.extensions = []; this.indexStatus = null;
+    this.index = null; this.appInfo = null; this.apps = []; this.maximized = false;
 
     this.tabs = []; this.activeTab = null; this.paneB = null; this.side = 'a'; this.closedTabs = [];
     this.clipboard = null;           // { mode: 'copy' | 'cut', paths }
@@ -30,7 +31,11 @@ class App extends Emitter {
     this.jobs = []; this.localJobs = []; this.tasksOpen = false;
     this.toasts = []; this.menu = null; this.dialogs = []; this.palette = null; this.quickLook = null; this.shortcuts = false;
 
+    // `expanded` holds `top|path`: the same folder can sit below both the user's name and C:.
     this.tree = { kids: new Map(), loading: new Set(), expanded: new Set() };
+    // Clean-up suggestions are prepared in the background and kept from the last run.
+    this.cleanup = { data: null, at: 0, busy: null, error: null, ...stored.get('fx:cleanup', {}) };
+    this.dups = { scope: '', min: 1048576, res: null, running: false, pick: new Set() };
     this._watchers = new Map();
     this._jobTimer = null;
     this.ops = new Ops(this);
@@ -43,7 +48,8 @@ class App extends Emitter {
   async init() {
     try { const r = await get('/api/settings'); Object.assign(this.settings, r.settings || {}); } catch (_) { /* first run */ }
     this.applyLook();
-    this.tree.expanded = new Set(this.settings.expanded || []);
+    delete this.settings.expanded; // 1.0.2 and older opened the tree by itself and saved that
+    this.tree.expanded = new Set(this.settings.treeOpen || []);
     try {
       const p = await get('/api/places');
       this.drives = p.drives || []; this.places = p.places || [];
@@ -52,7 +58,8 @@ class App extends Emitter {
     if (!this.settings.pins) {
       this.settings.pins = this.places.filter((x) => x.name !== 'Home').map((x) => ({ name: x.name, path: x.path }));
     }
-    await Promise.all([this.refreshRoots(), this.refreshExtensions()]);
+    await this.pollIndex(true);
+    get('/api/app').then((i) => { this.appInfo = i; this.emit(); }).catch(() => {});
 
     const saved = this.settings.tabs?.length ? this.settings.tabs : [this.home];
     for (const path of saved) {
@@ -68,12 +75,51 @@ class App extends Emitter {
     }
     this.ready = true;
     this.emit();
+    window.__native = (m) => this.fromWindow(m);
+    // Two frames later the first paint is done and the window can appear without a flash.
+    requestAnimationFrame(() => requestAnimationFrame(() => native('ready')));
 
-    setInterval(() => this.pollIndex(), 1500);
+    setInterval(() => this.pollIndex(), 2000);
     setInterval(() => { if (!document.hidden) this.visiblePanes().forEach((p) => p.checkChanges()); }, 2200);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.visiblePanes().forEach((p) => p.checkChanges()); });
-    this.pollIndex();
-    this.revealInTree(this.pane.path);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { this.visiblePanes().forEach((p) => p.checkChanges()); this.pollIndex(true); } else if (this.quickLook) this.closeQuickLook(); });
+    // Once the window has settled, and now and then after that.
+    setTimeout(() => this.loadCleanup({ quiet: true }), 10000);
+    setInterval(() => { if (!document.hidden) this.loadCleanup({ quiet: true }); }, 30 * 60e3);
+  }
+
+  /** Messages from the native window. */
+  fromWindow(m) {
+    switch (m.type) {
+      case 'open':
+        this.closePalette(); this.closeQuickLook();
+        get('/api/file/meta', { path: m.path }).then((x) => {
+          const path = x.isDir ? x.path : x.parent, select = x.isDir ? null : x.path;
+          const t = this.tabs.find((y) => y.pane.view === 'browse' && samePath(y.pane.path, path));
+          if (t) { this.selectTab(t.id); if (select) t.pane.selectOnly([select], true); return; }
+          if (this.tab.pane.view === 'home') this.tab.pane.open(path, { select }); else this.newTab(path, { select });
+        }).catch(() => this.toast(`“${m.path}” was not found`, { kind: 'error' }));
+        break;
+      case 'search': this.closeQuickLook(); this.dialogs.forEach((d) => this.closeDialog(d.id, null)); this.openPalette(); break;
+      case 'max': this.maximized = m.on; this.emit(); break;
+      // The page may still be handling the drop itself.
+      case 'dragEnd': setTimeout(() => { this.drag = null; this.emit(); }, 400); break;
+      case 'menuDone': setTimeout(() => this.reloadPanes(), 300); break;
+      case 'dropped': this.ops.droppedFrom(m.to, m.paths); break;
+      case 'hotkey': if (!m.on && this.settings.hotkey) this.toast('Ctrl+Alt+Space is used by another program', { kind: 'error' }); break;
+      default:
+    }
+  }
+
+  /** Close button: keeps running in the tray unless the user turned that off. */
+  closeWindow() {
+    if (this.settings.closeToTray && !this.settings.trayHint && inApp) {
+      this.confirm({ title: 'Keep RSExplorer ready in the background?', message: 'Closing the window leaves it in the system tray, so it opens instantly and search stays up to date. You can change this in Settings.', confirm: 'Keep it ready', cancel: 'Quit when I close' }).then((keep) => {
+        this.setSettings({ trayHint: true, closeToTray: keep });
+        this.saveSettings().then(() => { native('tray', { on: keep }); native('close'); });
+      });
+      return;
+    }
+    this.saveSettings().then(() => native('close'));
   }
 
   /* -------------------------------- settings -------------------------------- */
@@ -81,6 +127,8 @@ class App extends Emitter {
   setSettings(patch) {
     Object.assign(this.settings, patch);
     if ('theme' in patch || 'accent' in patch || 'density' in patch) this.applyLook();
+    if ('closeToTray' in patch) native('tray', { on: patch.closeToTray });
+    if ('hotkey' in patch) native('hotkey', { on: patch.hotkey });
     if ('showHidden' in patch || 'foldersFirst' in patch) this.allPanes().forEach((p) => { p.derive(); p.emit(); });
     this._save();
     this.emit();
@@ -91,8 +139,11 @@ class App extends Emitter {
     const { theme, accent, density } = this.settings;
     if (theme === 'system') delete d.dataset.theme; else d.dataset.theme = theme;
     d.dataset.accent = accent; d.dataset.density = density;
+    native('look', { dark: this.isDark });
     try { localStorage.setItem('fx:look', JSON.stringify({ theme, accent, density })); } catch (_) { /* private mode */ }
   }
+
+  get isDark() { const t = this.settings.theme; return t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches); }
 
   async saveSettings() {
     try { await put('/api/settings', this.settings); } catch (_) { /* non-fatal */ }
@@ -108,12 +159,12 @@ class App extends Emitter {
 
   focusSide(side) { if (this.side !== side && (side === 'a' || this.paneB)) { this.side = side; this.emit(); } }
 
-  newTab(path = null, { activate = true } = {}) {
+  newTab(path = null, { activate = true, select = null } = {}) {
     const pane = new Pane(this, { side: 'a' });
     const tab = { id: uid('t'), pane };
     const i = this.tabs.findIndex((t) => t.id === this.activeTab);
     this.tabs.splice(i + 1, 0, tab);
-    if (path) pane.open(path); else pane.showHome();
+    if (path) pane.open(path, { select }); else pane.showHome();
     if (activate) { this.activeTab = tab.id; this.side = 'a'; }
     this.layoutChanged(); this.emit();
     return tab;
@@ -150,7 +201,7 @@ class App extends Emitter {
 
   /** Open a folder in the active pane, a new tab, or the other pane. */
   go(path, { newTab = false, select = null } = {}) {
-    if (newTab) return this.newTab(path);
+    if (newTab) return this.newTab(path, { select });
     return this.pane.open(path, { select });
   }
 
@@ -189,83 +240,96 @@ class App extends Emitter {
 
   /* ----------------------------------- tree --------------------------------- */
 
-  async loadKids(path) {
+  async loadKids(path, again = false) {
     const t = this.tree;
-    if (t.kids.has(path) || t.loading.has(path)) return;
+    if ((t.kids.has(path) && !again) || t.loading.has(path)) return;
     t.loading.add(path); this.emit();
     try { t.kids.set(path, (await get('/api/subdirs', { path })).dirs); }
     catch (_) { t.kids.set(path, []); }
     t.loading.delete(path); this.emit();
   }
 
-  toggleExpand(path) {
-    const ex = this.tree.expanded;
-    if (ex.has(path)) ex.delete(path); else { ex.add(path); this.loadKids(path); }
-    this.settings.expanded = [...ex].slice(0, 200);
+  isOpen(top, path) { return this.tree.expanded.has(`${top}|${path}`); }
+
+  /** Only the user opens and closes folders in the tree, and it stays the way they left it. */
+  toggleExpand(top, path) {
+    const ex = this.tree.expanded, key = `${top}|${path}`;
+    if (ex.has(key)) ex.delete(key); else ex.add(key);
+    this.settings.treeOpen = [...ex].slice(-200);
     this._save(); this.emit();
   }
 
-  async revealInTree(path) {
-    if (!path) return;
-    const segs = pathSegments(path);
-    const parents = segs.slice(0, -1);
-    let changed = false;
-    for (const s of parents) {
-      if (!this.tree.expanded.has(s.path)) { this.tree.expanded.add(s.path); changed = true; }
-      await this.loadKids(s.path);
+  /** Where the open folder shows up in the tree as it is now: itself, or the closest folder
+      above it that is visible. Nothing when a pinned folder is lit already. */
+  treeFocus() {
+    const cwd = this.pane.cwd;
+    if (!cwd || this.isPinned(cwd)) return null;
+    const top = [this.home, ...this.drives.map((d) => d.mount)].filter((t) => t && isInside(cwd, t)).sort((x, y) => y.length - x.length)[0];
+    if (!top) return null;
+    let at = top;
+    while (this.isOpen(top, at)) {
+      const next = (this.tree.kids.get(at) || []).find((d) => (this.settings.showHidden || !d.hidden) && isInside(cwd, d.path));
+      if (!next) break;
+      at = next.path;
     }
-    if (changed) { this.settings.expanded = [...this.tree.expanded].slice(0, 200); this._save(); }
-    this.emit();
+    return { top, path: at, exact: samePath(at, cwd) };
   }
 
+  /** Folders changed on disk: read the visible ones again, forget the rest. */
   invalidateTree(path) {
-    if (path) this.tree.kids.delete(path); else this.tree.kids.clear();
-    this.tree.expanded.forEach((p) => { if (!path || samePath(p, path)) this.loadKids(p); });
+    const open = new Set([...this.tree.expanded].map((k) => k.slice(k.indexOf('|') + 1)));
+    for (const p of [...this.tree.kids.keys()]) {
+      if (path && !samePath(p, path)) continue;
+      if (open.has(p)) this.loadKids(p, true); else this.tree.kids.delete(p);
+    }
+  }
+
+  /* ---------------------------------- cleanup ------------------------------- */
+
+  /** Refreshes the suggestions without ever blanking what is on screen. */
+  async loadCleanup({ force = false, quiet = false } = {}) {
+    const c = this.cleanup;
+    if (c.busy) { if (!force) return c.busy; await c.busy; }
+    if (!force && c.data?.ready && Date.now() - c.at < 3 * 60e3) return null;
+    c.busy = get('/api/cleanup', { quiet }).then((data) => {
+      Object.assign(c, { data, at: Date.now(), error: null });
+      stored.set('fx:cleanup', { data, at: c.at });
+    }).catch((e) => { c.error = e.message; }).finally(() => { c.busy = null; this.emit(); });
+    this.emit();
+    return c.busy;
+  }
+
+  /** Takes deleted items off the list at once; the full refresh follows. */
+  forgetCleanup(paths) {
+    const gone = new Set(paths), d = this.cleanup.data;
+    if (!d || !gone.size) return;
+    const review = d.review.map((c) => { const items = c.items.filter((i) => !gone.has(i.path)); return { ...c, items, count: items.length, size: items.reduce((n, i) => n + i.size, 0) }; }).filter((c) => c.count);
+    this.cleanup.data = { ...d, review };
+    this.emit();
   }
 
   /* ----------------------------------- index -------------------------------- */
 
-  isIndexed(path) { return !!path && this.roots.some((r) => isInside(path, r.path)); }
+  isIndexed(path) { return !!path && !!this.index && this.index.roots.some((r) => isInside(path, r.path)); }
+  get indexBusy() { return !!this.index && ['first', 'catchup'].includes(this.index.phase); }
 
-  async refreshRoots() { try { this.roots = (await get('/api/roots')).roots; } catch (_) { this.roots = []; } this.emit(); }
-  async refreshExtensions() { try { this.extensions = (await get('/api/extensions')).extensions; } catch (_) { this.extensions = []; } this.emit(); }
-
-  async startIndex(paths) {
+  /** Status of the background indexer. Asked often while it works, rarely when it rests. */
+  async pollIndex(now = false) {
+    this._ixTick = (this._ixTick || 0) + 1;
+    if (!now && (document.hidden || (!this.indexBusy && this._ixTick % 5))) return;
     try {
-      await post('/api/index', { paths, ignore: this.settings.indexIgnore, skipHidden: this.settings.indexSkipHidden });
-      this._indexing = true;
-      this.toast(`Indexing ${paths.length === 1 ? `“${baseName(paths[0]) || paths[0]}”` : `${paths.length} folders`}…`);
-      this.pollIndex();
-    } catch (e) { this.toast(e.message, { kind: 'error' }); }
-  }
-
-  async pollIndex() {
-    try {
-      const st = await get('/api/index/status');
-      const was = this.indexStatus?.running;
-      this.indexStatus = st;
-      if (st.running) this._indexing = true;
-      else if (this._indexing || was) {
-        this._indexing = false;
-        if (st.error) this.toast(`Indexing failed: ${st.error}`, { kind: 'error' });
-        else this.toast(`Index updated — ${st.added.toLocaleString()} files`, { kind: 'ok' });
-        await Promise.all([this.refreshRoots(), this.refreshExtensions()]);
-        this.visiblePanes().forEach((p) => p.reload());
+      const was = this.index;
+      this.index = await get('/api/index/status');
+      if (was && was.phase === 'first' && this.index.phase === 'idle') {
+        this.toast(`This PC is ready to search: ${this.index.files.toLocaleString()} files`, { kind: 'ok' });
+        this.reloadPanes();
+        this.loadCleanup({ force: true, quiet: true });
       }
-      this.emit();
+      if (!was || was.items !== this.index.items || was.phase !== this.index.phase || was.progress !== this.index.progress || was.resting !== this.index.resting) this.emit();
     } catch (_) { /* server restarting */ }
   }
 
-  async removeRoot(path) {
-    const ok = await this.confirm({ title: 'Remove from index?', message: `“${path}” and its files will no longer appear in search. Nothing is deleted from disk.`, confirm: 'Remove', danger: true });
-    if (!ok) return;
-    try {
-      await post('/api/index/remove', { path });
-      await Promise.all([this.refreshRoots(), this.refreshExtensions()]);
-      this.visiblePanes().forEach((p) => p.reload());
-      this.toast('Removed from index');
-    } catch (e) { this.toast(e.message, { kind: 'error' }); }
-  }
+  async pauseIndex(paused) { try { this.index = await post('/api/index/pause', { paused }); this.emit(); } catch (e) { this.toast(e.message, { kind: 'error' }); } }
 
   /* ------------------------------------ jobs -------------------------------- */
 
@@ -340,9 +404,13 @@ class App extends Emitter {
   prompt(opts) { return this.openDialog({ kind: 'prompt', ...opts }); }
   custom(render, opts = {}) { return this.openDialog({ kind: 'custom', render, ...opts }); }
 
-  openPalette(mode = '') { this.palette = { mode }; this.emit(); }
+  openPalette(mode = '') {
+    this.palette = { mode }; this.emit();
+    if (!this.apps.length) get('/api/apps').then((r) => { this.apps = r.apps; this.emit(); }).catch(() => {});
+  }
   closePalette() { if (this.palette) { this.palette = null; this.emit(); } }
-  openQuickLook(pane, entry) { this.quickLook = { pane, path: entry.path }; this.emit(); }
+  /** `opts.list` gives the files to step through; `opts.play` means the user asked to open it. */
+  openQuickLook(pane, entry, opts = {}) { this.quickLook = { pane, path: entry.path, entry, ...opts }; this.emit(); }
   closeQuickLook() { if (this.quickLook) { this.quickLook = null; this.emit(); } }
 }
 

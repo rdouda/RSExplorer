@@ -1,7 +1,7 @@
 //! Mutating file operations. Anything that can take time runs as a cancellable job.
 
 use crate::common::*;
-use crate::index;
+use crate::browse::{labels_deleted, labels_moved};
 use axum::{
     extract::{Query, State},
     response::Json,
@@ -101,8 +101,7 @@ async fn create_item(st: St, req: NewReq, dir: bool) -> ApiResult<Json<Value>> {
         Ok(())
     })
     .await?;
-    let t3 = target.clone();
-    db(&st, move |c| { index::patch_upsert_tree(c, &t3); Ok(()) }).await?;
+    blocking(move || { st.idx.touched([parent]); Ok(()) }).await?;
     Ok(Json(json!({ "ok": true, "path": display_path(&target) })))
 }
 
@@ -130,7 +129,8 @@ pub async fn rename(State(st): State<St>, Json(req): Json<RenameReq>) -> ApiResu
     })
     .await?;
     let (from, to) = (display_path(&src), display_path(&dst));
-    db(&st, move |c| { index::patch_move(c, &from, &to); Ok(()) }).await?;
+    let idx = st.idx.clone();
+    db(&st, move |c| { labels_moved(c, &from, &to); idx.touched([parent]); Ok(()) }).await?;
     Ok(Json(json!({ "ok": true, "path": display_path(&dst) })))
 }
 
@@ -372,14 +372,15 @@ pub async fn transfer(st: St, req: TransferReq, is_move: bool) -> ApiResult<Json
                 let (s, d) = (r["src"].as_str().unwrap_or(""), r["dst"].as_str().unwrap_or(""));
                 if is_move {
                     if r["merged"].as_bool().unwrap_or(false) {
-                        index::patch_delete(&conn, s);
+                        labels_deleted(&conn, s);
                     } else {
-                        index::patch_move(&conn, s, d);
+                        labels_moved(&conn, s, d);
                     }
                 }
-                index::patch_upsert_tree(&conn, Path::new(d));
             }
         }
+        let changed = sources.iter().filter(|_| is_move).filter_map(|s| s.parent().map(Path::to_path_buf));
+        st2.idx.touched(changed.chain([dest.clone()]));
         set_error(job, &errors);
         Ok(json!({ "results": results }))
     });
@@ -430,8 +431,9 @@ pub async fn delete_items(State(st): State<St>, Json(req): Json<DeleteReq>) -> A
             job.tick();
         }
         if let Ok(conn) = open_db(&st2.db_path) {
-            for d in &deleted { index::patch_delete(&conn, d); }
+            for d in &deleted { labels_deleted(&conn, d); }
         }
+        st2.idx.touched(paths.iter().filter_map(|p| p.parent().map(Path::to_path_buf)));
         set_error(job, &errors);
         Ok(json!({ "deleted": deleted, "permanent": permanent }))
     });
@@ -467,12 +469,7 @@ pub struct RestoreReq { paths: Vec<String> }
 pub async fn restore(State(st): State<St>, Json(req): Json<RestoreReq>) -> ApiResult<Json<Value>> {
     let paths = req.paths.clone();
     let n = blocking(move || restore_from_trash(&paths).map_err(ApiError::internal)).await?;
-    let paths = req.paths;
-    db(&st, move |c| {
-        for p in &paths { index::patch_upsert_tree(c, &norm_path(p)); }
-        Ok(())
-    })
-    .await?;
+    blocking(move || { st.idx.touched(req.paths.iter().filter_map(|p| norm_path(p).parent().map(Path::to_path_buf))); Ok(()) }).await?;
     Ok(Json(json!({ "ok": true, "restored": n })))
 }
 
@@ -586,7 +583,7 @@ pub async fn zip_items(State(st): State<St>, Json(req): Json<ZipReq>) -> ApiResu
             Some(dir) => {
                 let out = unique_path(&dir, &archive_name);
                 zip_paths(job, &paths, &out)?;
-                if let Ok(conn) = open_db(&st2.db_path) { index::patch_upsert_tree(&conn, &out); }
+                st2.idx.touched(out.parent().map(Path::to_path_buf));
                 Ok(json!({ "path": display_path(&out), "results": [{ "src": "", "dst": display_path(&out) }] }))
             }
             None => {
@@ -648,7 +645,7 @@ pub async fn extract(State(st): State<St>, Json(req): Json<ExtractReq>) -> ApiRe
             }
             job.tick();
         }
-        if let Ok(conn) = open_db(&st2.db_path) { index::patch_upsert_tree(&conn, &dest); }
+        st2.idx.touched(dest.parent().map(Path::to_path_buf));
         Ok(json!({ "path": display_path(&dest), "results": [{ "src": "", "dst": display_path(&dest) }] }))
     });
     let _ = UNIX_EPOCH;

@@ -2,8 +2,10 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact.js';
 import { app } from '../state/app.js';
 import { useEmit } from '../lib/store.js';
 import { get } from '../lib/api.js';
-import { Icon, EntryIcon, FolderIcon, kindOfExt, KIND_LABEL } from '../lib/icons.js';
-import { cls, fmtBytes, hueFor, parentPath, pathSegments, plural } from '../lib/util.js';
+import { Icon, EntryIcon, FolderIcon, GROUPS } from '../lib/icons.js';
+import { cls, fmtBytes, parentPath, pathSegments, plural, samePath } from '../lib/util.js';
+import { KindBar, KindTable, gColor } from './charts.js';
+import { FileRows } from './home.js';
 
 /** Squarified treemap (Bruls, Huizing, van Wijk). Items must be sorted by value, descending. */
 function squarify(items, W, H) {
@@ -38,84 +40,99 @@ function squarify(items, W, H) {
   return rects;
 }
 
-export function UsageView({ pane }) {
-  useEmit(pane, app);
-  const path = pane.usagePath || pane.cwd || app.home;
-  const [data, setData] = useState(null);
-  const [err, setErr] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [hot, setHot] = useState(null);
-  const [box, setBox] = useState({ w: 600, h: 400 });
-  const wrap = useRef(null);
+const label = (g) => GROUPS.find((x) => x.g === g)?.label || 'Other files';
 
-  useEffect(() => {
-    let dead = false;
-    setLoading(true); setErr(null); setData(null);
-    get('/api/analyze/usage', { path }).then((d) => { if (!dead) setData(d); }).catch((e) => { if (!dead) setErr(e.message); }).finally(() => { if (!dead) setLoading(false); });
-    return () => { dead = true; };
-  }, [path]);
+/** Two levels of folders: each big tile shows what is inside it. */
+function Treemap({ data, onDrill, onMenu, hot, setHot }) {
+  const wrap = useRef(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const [tip, setTip] = useState(null);
   useEffect(() => {
     const el = wrap.current; if (!el) return;
     const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
-    ro.observe(el); setBox({ w: el.clientWidth, h: el.clientHeight });
+    ro.observe(el);
     return () => ro.disconnect();
-  }, [data]);
-
-  const items = useMemo(() => (data ? data.items.filter((i) => i.size > 0) : []), [data]);
+  }, []);
   const rects = useMemo(() => {
-    if (!items.length) return [];
-    const top = items.slice(0, 90).map((i, rank) => ({ ...i, value: i.size, rank }));
-    const rest = items.slice(90);
-    if (rest.length) top.push({ name: `${plural(rest.length, 'smaller item')}`, path: null, isDir: false, size: rest.reduce((n, i) => n + i.size, 0), value: rest.reduce((n, i) => n + i.size, 0), rank: 99, rest: true });
-    return squarify(top, box.w, box.h);
-  }, [items, box.w, box.h]);
+    const items = data.items.filter((i) => i.size > 0);
+    const top = items.slice(0, 70).map((i) => ({ ...i, value: i.size }));
+    const rest = items.slice(70).reduce((n, i) => n + i.size, 0) + (data.restSize || 0);
+    if (rest > 0) top.push({ name: 'Everything smaller', rest: true, size: rest, value: rest, group: 'other' });
+    return squarify(top, box.w, box.h).map((r) => {
+      // Room for the folder's own name, then its contents below.
+      if (!r.children?.length || r.w < 110 || r.h < 84) return r;
+      const shown = r.children.reduce((n, c) => n + c.size, 0);
+      const kids = r.children.map((c) => ({ ...c, value: c.size }));
+      if (r.size - shown > r.size * 0.01) kids.push({ name: 'Smaller items', rest: true, size: r.size - shown, value: r.size - shown, group: r.group });
+      return { ...r, kids: squarify(kids.sort((a, b) => b.value - a.value), r.w - 10, r.h - 33) };
+    });
+  }, [data, box.w, box.h]);
+  const over = (e, r) => { e.stopPropagation(); const b = wrap.current.getBoundingClientRect(); setTip({ r, x: Math.min(e.clientX - b.left + 14, box.w - 250), y: Math.min(e.clientY - b.top + 16, box.h - 84) }); setHot(r.path || null); };
+  const tile = (r, inner) => html`<div key=${r.path || r.name} class=${cls('tm-c', r.kids && 'has', inner && 'in', hot && hot === r.path && 'hot')} style=${{ left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px`, '--g': gColor(r.group) }}
+    onMouseMove=${(e) => over(e, r)} onClick=${(e) => { e.stopPropagation(); if (r.path) onDrill(r); }} onContextMenu=${(e) => { e.preventDefault(); e.stopPropagation(); if (r.path) onMenu(e, r); }}>
+    <div class="tm-in">${r.w > 56 && r.h > 26 && html`<b dir="auto">${r.name}</b>${(r.kids || r.h > 42) && html`<span>${fmtBytes(r.size)}</span>`}`}
+      ${r.kids && html`<div class="tm-kids">${r.kids.filter((k) => k.w > 5 && k.h > 5).map((k) => tile(k, true))}</div>`}</div></div>`;
+  const fits = (r) => r.w > 5 && r.h > 5;
+  return html`<div class="tm" ref=${wrap} onMouseLeave=${() => { setTip(null); setHot(null); }}>${rects.filter(fits).map((r) => tile(r))}
+    ${tip && html`<div class="tm-tip" style=${{ left: `${Math.max(4, tip.x)}px`, top: `${Math.max(4, tip.y)}px` }}><b dir="auto">${tip.r.name}</b><span>${fmtBytes(tip.r.size)}, ${((tip.r.size / (data.total || 1)) * 100).toFixed(1)}% of this folder</span>
+      <span><i style=${{ background: gColor(tip.r.group) }}></i>${tip.r.isDir ? `Mostly ${label(tip.r.group).toLowerCase()}, ${plural(tip.r.files, 'file')}` : label(tip.r.group)}</span></div>`}</div>`;
+}
 
-  const drill = (it) => pane.showView('usage', true, it.path);
+export function UsageView({ pane }) {
+  useEmit(pane, app);
+  const path = pane.usagePath || pane.cwd || app.drives[0]?.mount || app.home;
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  const [hot, setHot] = useState(null);
+  const [tab, setTab] = useState('folders');
+  const [rev, setRev] = useState(0);
+
+  useEffect(() => {
+    let dead = false;
+    setErr(null);
+    get('/api/analyze/usage', { path }).then((d) => { if (!dead) setData(d); }).catch((e) => { if (!dead) { setData(null); setErr(e.message); } });
+    return () => { dead = true; };
+  }, [path, rev]);
+
+  const drill = (it) => (it.isDir ? pane.showView('usage', true, it.path) : app.ops.open({ ...it, isDir: false }));
+  const remove = async (it) => { await app.ops.remove([it.path]); setRev((n) => n + 1); };
   const menu = (ev, it) => {
     ev.preventDefault();
-    if (!it.path) return;
     app.showMenu(ev.clientX, ev.clientY, [
-      it.isDir ? { label: 'Drill into folder', icon: 'pie', onClick: () => drill(it) } : null,
-      { label: it.isDir ? 'Open in RSExplorer' : 'Show in folder', icon: 'folder', onClick: () => (it.isDir ? app.go(it.path) : app.go(parentPath(it.path), { select: it.path })) },
+      it.isDir ? { label: 'Look inside', icon: 'pie', onClick: () => drill(it) } : { label: 'Open', icon: 'external', onClick: () => drill(it) },
+      { label: it.isDir ? 'Open folder' : 'Show in folder', icon: 'folder', onClick: () => (it.isDir ? app.go(it.path) : app.go(parentPath(it.path), { select: it.path })) },
       { label: 'Copy path', icon: 'link', onClick: () => app.ops.copyPath([it]) },
       { type: 'sep' },
-      { label: `Move to ${app.ops.trashName}`, icon: 'trash', danger: true, onClick: async () => { await app.ops.remove([it.path]); pane.showView('usage', false, path); setData(null); get('/api/analyze/usage', { path }).then(setData); } },
-    ].filter(Boolean));
+      { label: `Move to ${app.ops.trashName}`, icon: 'trash', danger: true, onClick: () => remove(it) },
+    ]);
   };
   const segs = pathSegments(path);
-  const color = (r) => (r.rest ? 'color-mix(in oklab, var(--text) 10%, var(--surface))'
-    : r.isDir ? `color-mix(in oklab, oklch(.72 .1 ${hueFor(r.name)}) 52%, var(--surface))`
-    : `color-mix(in oklab, var(--c-${kindOfExt(r.ext)}) 50%, var(--surface))`);
-
+  const fresh = data && samePath(data.path, path);
+  const max = data?.items[0]?.size || 1;
+  const oldest = data ? Math.max(1, ...data.ages.map((a) => a.size)) : 1;
   return html`<div class="us">
     <header class="us-head">
-      <div class="us-crumbs"><button class="tb" title="This PC" onClick=${() => pane.showHome()}><${Icon} n="home" size=${15} /></button>
-        ${segs.map((s, i) => html`<span key=${s.path}><${Icon} n="chevR" size=${12} class="sep" /><button class=${cls('crumb', i === segs.length - 1 && 'last')} onClick=${() => pane.showView('usage', true, s.path)}>${s.label}</button></span>`)}</div>
-      <div class="us-sum">${data ? html`<b>${fmtBytes(data.total)}</b><span>${plural(data.items.length, 'item')}</span>
-        <span class=${cls('badge', data.source === 'index' && 'ok')} title=${data.source === 'index' ? 'Sizes come from the search index and are instant' : 'This folder is not indexed, so it was scanned live'}>${data.source === 'index' ? 'From index' : 'Scanned live'}</span>` : null}
-        <button class="btn sm" onClick=${() => app.go(path)}><${Icon} n="folder" size=${14} /> Open in RSExplorer</button></div>
+      <div class="us-crumbs">${app.drives.length > 1 && html`<div class="seg-ctl">${app.drives.map((d) => html`<button key=${d.mount} class=${cls(path.toLowerCase().startsWith(d.mount.toLowerCase()) && 'on')} onClick=${() => pane.showView('usage', true, d.mount)}>${d.mount.slice(0, 2)}</button>`)}</div>`}
+        ${segs.map((s, i) => (i === 0 && app.drives.length > 1 ? null : html`<span key=${s.path}>${i > 0 && html`<${Icon} n="chevR" size=${12} class="sep" />`}<button class=${cls('crumb', i === segs.length - 1 && 'last')} onClick=${() => pane.showView('usage', true, s.path)}>${s.label}</button></span>`))}</div>
+      <div class="us-sum">${!fresh && !err ? html`<span class="spin"></span>` : null}${data && html`<b>${fmtBytes(data.total)}</b><span>${plural(data.files, 'file')}</span>`}
+        <button class="btn sm" onClick=${() => app.go(path)}><${Icon} n="folder" size=${14} /> Open folder</button></div>
     </header>
-    ${data?.partial && html`<div class="us-warn"><${Icon} n="alert" size=${14} /> Some folders were too big to finish measuring. <button class="link" onClick=${() => app.startIndex([path])}>Index this folder</button> for exact, instant results.</div>`}
-    <div class="us-body">
-      <div class="tm" ref=${wrap}>
-        ${loading && html`<div class="tm-state"><span class="spin"></span> Measuring ${path}…</div>`}
-        ${err && html`<div class="tm-state err"><${Icon} n="alert" /> ${err}</div>`}
-        ${data && !items.length && !loading && html`<div class="tm-state">This folder is empty.</div>`}
-        ${rects.map((r, i) => {
-          const big = r.w > 84 && r.h > 40;
-          return html`<div key=${r.path || 'rest'} class=${cls('tm-c', hot === r.path && 'hot', r.isDir && 'dir')} style=${{ left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px`, '--bg': color(r) }}
-            title=${`${r.name}\n${fmtBytes(r.size)}${data.total ? `  ·  ${((r.size / data.total) * 100).toFixed(1)}%` : ''}${r.isDir ? `\n${plural(r.files, 'file')}` : ''}`}
-            onMouseEnter=${() => setHot(r.path)} onMouseLeave=${() => setHot(null)} onClick=${() => r.path && (r.isDir ? drill(r) : app.go(parentPath(r.path), { select: r.path }))}
-            onContextMenu=${(ev) => menu(ev, r)}><div class="tm-in">${big && html`<b dir="auto">${r.name}</b><span>${fmtBytes(r.size)}</span>`}</div></div>`;
-        })}
+    ${data?.partial && html`<div class="us-warn"><${Icon} n="clock" size=${14} /> ${data.source === 'index' ? 'This PC is still being learned, so sizes are not complete yet.' : 'This folder is too large to measure completely right now. Sizes are what was found in ten seconds.'}</div>`}
+    ${err ? html`<div class="empty rel"><${Icon} n="alert" size=${32} /><h3>This folder can’t be measured</h3><p>${err}</p></div>` : !data ? html`<div class="empty rel"><span class="spin"></span><p>Measuring ${path}</p></div>` : html`<div class=${cls('us-body', !fresh && 'stale')}>
+      <div class="us-main">
+        ${data.total > 0 ? html`<${Treemap} data=${data} onDrill=${drill} onMenu=${menu} hot=${hot} setHot=${setHot} />` : html`<div class="tm"><div class="empty"><h3>This folder is empty</h3></div></div>`}
+        <div class="us-kinds"><${KindBar} kinds=${data.kinds} /><${KindTable} kinds=${data.kinds} onPick=${(p) => pane.openSearch({ kind: p.g === 'app' ? 'exe' : p.g, base: path, scope: 'here', sort: 'size', sortKey: 'size', sortDir: -1, run: true })} /></div>
       </div>
-      <aside class="us-list"><h4>Largest first</h4>
-        ${items.slice(0, 200).map((it) => html`<div key=${it.path} class=${cls('us-row', hot === it.path && 'hot')} onMouseEnter=${() => setHot(it.path)} onMouseLeave=${() => setHot(null)}
-          onClick=${() => (it.isDir ? drill(it) : app.go(parentPath(it.path), { select: it.path }))} onContextMenu=${(ev) => menu(ev, it)}>
-          ${it.isDir ? html`<${FolderIcon} size=${18} />` : html`<${EntryIcon} e=${it} size=${18} />`}
-          <div><span class="nm" dir="auto">${it.name}</span><div class="bar"><i style=${{ width: `${(it.size / (items[0]?.size || 1)) * 100}%` }}></i></div></div>
-          <em>${fmtBytes(it.size)}</em></div>`)}
+      <aside class="us-list">
+        <div class="seg-ctl wide">${[['folders', 'Contents'], ['files', 'Biggest files'], ['age', 'By age']].map(([k, l]) => html`<button class=${cls(tab === k && 'on')} onClick=${() => setTab(k)}>${l}</button>`)}</div>
+        ${tab === 'folders' && data.items.slice(0, 200).map((it) => html`<div key=${it.path} class=${cls('us-row', hot === it.path && 'hot')} title=${it.path} onMouseEnter=${() => setHot(it.path)} onMouseLeave=${() => setHot(null)}
+          onClick=${() => drill(it)} onContextMenu=${(ev) => menu(ev, it)}>
+          ${it.isDir ? html`<${FolderIcon} size=${18} name=${it.name} />` : html`<${EntryIcon} e=${it} size=${18} />`}
+          <div><span class="nm" dir="auto">${it.name}</span><div class="bar"><i style=${{ width: `${(it.size / max) * 100}%`, background: gColor(it.group) }}></i></div></div>
+          <em>${fmtBytes(it.size)}<small>${((it.size / (data.total || 1)) * 100).toFixed(0)}%</small></em></div>`)}
+        ${tab === 'files' && html`<${FileRows} items=${data.top} value=${(e) => fmtBytes(e.size)} />`}
+        ${tab === 'age' && html`<div class="ages"><p class="hint">When files were last changed. Old, large and forgotten is a good place to start.</p>${data.ages.map((a) => html`<div class="age" key=${a.label}><span>${a.label}</span><em>${fmtBytes(a.size)}</em><div class="bar"><i style=${{ width: `${(a.size / oldest) * 100}%` }}></i></div><small>${plural(a.count, 'file')}</small></div>`)}</div>`}
       </aside>
-    </div>
+    </div>`}
   </div>`;
 }

@@ -64,45 +64,36 @@ pub type ApiResult<T> = Result<T, ApiError>;
 // State
 // ---------------------------------------------------------------------------
 
-pub struct IndexShared {
-    pub running: AtomicBool,
-    pub cancel: AtomicBool,
-    pub scanned: AtomicU64,
-    pub added: AtomicU64,
-    pub started_at: AtomicU64,
-    pub finished_at: AtomicU64,
-    pub queue_total: AtomicU64,
-    pub queue_done: AtomicU64,
-    pub root: Mutex<String>,
-    pub current: Mutex<String>,
-    pub error: Mutex<Option<String>>,
+/// Requests from the API to the native window.
+#[derive(Debug)]
+pub enum UiEvent {
+    /// Bring the window up, optionally at a path.
+    Show(Option<String>),
+    Quit,
+    /// Raw message from the page.
+    Page(String),
+    /// Files dropped from another program: (drop target, paths).
+    Dropped(String, Vec<String>),
+    Search,
+    FullScreen(bool),
 }
-
-impl IndexShared {
-    pub fn new() -> Self {
-        Self {
-            running: AtomicBool::new(false),
-            cancel: AtomicBool::new(false),
-            scanned: AtomicU64::new(0),
-            added: AtomicU64::new(0),
-            started_at: AtomicU64::new(0),
-            finished_at: AtomicU64::new(0),
-            queue_total: AtomicU64::new(0),
-            queue_done: AtomicU64::new(0),
-            root: Mutex::new(String::new()),
-            current: Mutex::new(String::new()),
-            error: Mutex::new(None),
-        }
-    }
-}
+pub type UiSender = Box<dyn Fn(UiEvent) + Send + Sync>;
 
 pub struct AppState {
     pub db_path: PathBuf,
     pub data_dir: PathBuf,
-    pub idx: IndexShared,
+    pub idx: Arc<crate::indexer::Indexer>,
     pub jobs: Jobs,
     pub grep_latest: AtomicU64,
     pub thumb_gate: tokio::sync::Semaphore,
+    /// Secret of this run; every request must carry it.
+    pub token: String,
+    pub ui: std::sync::OnceLock<UiSender>,
+}
+
+impl AppState {
+    /// False when there is no window (running with `--serve`).
+    pub fn tell_ui(&self, e: UiEvent) -> bool { self.ui.get().map(|f| f(e)).is_some() }
 }
 
 pub type St = Arc<AppState>;
@@ -118,8 +109,32 @@ pub fn open_db(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// Settings, labels and history. The file index itself lives in memory (`fsindex.rs`).
+pub fn init_db(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        r#"
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS labels (
+            path         TEXT NOT NULL,
+            path_lower   TEXT PRIMARY KEY,
+            parent_lower TEXT NOT NULL,
+            color        TEXT,
+            star         INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_labels_parent ON labels(parent_lower);
+        CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS opens (path_lower TEXT PRIMARY KEY, path TEXT NOT NULL, count INTEGER NOT NULL, last INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS history (day INTEGER NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (day, path)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS hashes (path_lower TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL);
+        "#,
+    )?;
+    // Before 1.0 every file was a row here, which could take gigabytes.
+    let old: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'files'", [], |r| r.get(0))?;
+    if old > 0 { conn.execute_batch("DROP TABLE files; DROP TABLE IF EXISTS roots; VACUUM;")?; }
+    Ok(())
+}
+
 /// Run a closure with a fresh SQLite connection on the blocking pool.
-/// WAL mode lets many readers run next to the indexer's writer.
 pub async fn db<T, F>(st: &St, f: F) -> ApiResult<T>
 where
     T: Send + 'static,
@@ -161,6 +176,12 @@ pub struct Entry {
     pub link: bool,
     pub label: Option<String>,
     pub star: bool,
+    /// Everything inside a folder, when the index knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dir_size: Option<u64>,
+    /// When the user last opened it from the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened: Option<u64>,
 }
 
 #[cfg(windows)]
@@ -186,8 +207,7 @@ pub fn entry_from_md(path: &Path, name: String, md: &Metadata, link: bool) -> En
         path: p,
         is_dir,
         link,
-        label: None,
-        star: false,
+        ..Default::default()
     }
 }
 
@@ -258,23 +278,21 @@ pub fn ext_of(p: &str) -> String {
         .unwrap_or_default()
 }
 
-pub fn esc_like(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '%' => out.push_str("\\%"),
-            '_' => out.push_str("\\_"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
+}
+
+/// Desktop, Documents, Downloads… wherever the user moved them.
+pub fn known_folder(name: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let value = match name { "Documents" => "Personal", "Downloads" => "{374DE290-123F-4565-9164-39C4925E467B}", "Pictures" => "My Pictures", "Music" => "My Music", "Videos" => "My Video", n => n };
+        let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders");
+        if let Some(p) = key.ok().and_then(|k| k.get_value::<String, _>(value).ok()).map(PathBuf::from).filter(|p| p.is_dir()) { return Some(p); }
+    }
+    home_dir().map(|h| h.join(name)).filter(|p| p.is_dir())
 }
 
 /// Rejects names that are unsafe or illegal on the host OS.

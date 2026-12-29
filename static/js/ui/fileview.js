@@ -1,12 +1,15 @@
 import { html, useEffect, useLayoutEffect, useMemo, useRef, useState } from '/vendor/preact.js';
 import { app } from '../state/app.js';
 import { useEmit } from '../lib/store.js';
-import { Icon, EntryIcon, FileIcon, FolderIcon, kindOfExt, typeName, KIND_LABEL } from '../lib/icons.js';
+import { Icon, EntryIcon, FileIcon, FolderIcon, kindOfExt, typeName, KIND_LABEL, previewKind } from '../lib/icons.js';
 import { thumbUrl, rawUrl } from '../lib/api.js';
+import { inApp, native } from '../lib/native.js';
 import { clamp, cls, fmtBytes, fmtDate, parentPath, plural, samePath, baseName, splitExt } from '../lib/util.js';
 import { entryMenu, backgroundMenu } from '../state/commands.js';
 
-const THUMB_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp']);
+/* Windows draws thumbnails for these too: video frames, PDF pages, documents, program icons. */
+const THUMB_KINDS = new Set(['image', 'video', 'pdf', 'doc', 'sheet', 'slide', 'exe']);
+const NO_THUMB = new Set(['dll', 'sys', 'com', 'deb', 'rpm', 'dmg', 'apk', 'csv', 'tsv']);
 
 /* ------------------------------ layout model ------------------------------ */
 
@@ -55,10 +58,29 @@ function firstLine(lines, y) {
 function Thumb({ e, size }) {
   const [bad, setBad] = useState(false);
   useEffect(() => setBad(false), [e.path, e.mtime]);
-  const ok = !bad && (THUMB_EXTS.has(e.ext) || e.ext === 'svg') && e.size < 120 * 1024 * 1024;
+  const ok = !bad && e.size > 0 && (THUMB_KINDS.has(kindOfExt(e.ext)) || e.ext === 'lnk') && !NO_THUMB.has(e.ext);
   if (!ok) return html`<${FileIcon} ext=${e.ext} size=${size} />`;
+  if (previewKind(e) === 'video') return html`<${VideoThumb} e=${e} size=${size} onBad=${() => setBad(true)} />`;
   const src = e.ext === 'svg' ? rawUrl(e.path) : thumbUrl(e, size > 150 ? 512 : 256);
   return html`<img class="thumb" src=${src} loading="lazy" decoding="async" draggable="false" alt="" onError=${() => setBad(true)} />`;
+}
+
+/** A video tile: rest on it and move the mouse to skim through the video. */
+function VideoThumb({ e, size, onBad }) {
+  const [live, setLive] = useState(false);
+  const [at, setAt] = useState(0);
+  const timer = useRef(null), vid = useRef(null), want = useRef(0);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const seek = () => { const v = vid.current; if (v && v.duration && !v.seeking && Math.abs(v.currentTime - want.current * v.duration) > 0.15) v.currentTime = want.current * v.duration; };
+  const move = (ev) => {
+    const r = ev.currentTarget.getBoundingClientRect();
+    want.current = clamp((ev.clientX - r.left) / r.width, 0, 0.995);
+    setAt(want.current); seek();
+  };
+  return html`<span class="vthumb" onMouseEnter=${() => { timer.current = setTimeout(() => setLive(true), 220); }} onMouseLeave=${() => { clearTimeout(timer.current); setLive(false); }} onMouseMove=${move}>
+    <img class="thumb" src=${thumbUrl(e, size > 150 ? 512 : 256)} loading="lazy" decoding="async" draggable="false" alt="" onError=${onBad} />
+    ${live && html`<video ref=${vid} src=${rawUrl(e.path)} muted preload="auto" onLoadedMetadata=${seek} onSeeked=${seek} onError=${() => setLive(false)}></video><i class="vbar"><b style=${{ width: `${at * 100}%` }}></b></i>`}
+    ${!live && html`<${Icon} n="play" size=${clamp(Math.round(size * 0.1), 8, 14)} class="vplay" />`}</span>`;
 }
 
 function RenameInput({ pane, e }) {
@@ -179,9 +201,13 @@ export function FileView({ pane }) {
 
   const entryAt = (el) => { const n = el?.closest?.('[data-path]'); return n ? pane.map.get(n.dataset.path) : null; };
   const focus = () => app.focusSide(pane.side);
+  // The filter matches nothing: there is nothing here to select, drag or right-click.
+  const quiet = pane.view === 'browse' && !!pane.filter && !pane.items.length;
 
   const onMouseDown = (ev) => {
     focus();
+    // Keep the cursor in the filter box, so typing and Enter go on working.
+    if (quiet) { ev.preventDefault(); return; }
     if (ev.target.closest('.rename, .col-resize, .grp')) return;
     const e = entryAt(ev.target);
     press.current = { pending: null };
@@ -199,6 +225,7 @@ export function FileView({ pane }) {
     const el = host.current, rect = el.getBoundingClientRect();
     if (ev.clientX > rect.left + el.clientWidth || ev.clientY > rect.top + el.clientHeight) return;
     if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur?.();
+    if (!pane.items.length) return;
     const base = ev.ctrlKey || ev.metaKey || ev.shiftKey ? new Set(pane.sel) : new Set();
     if (!base.size) pane.clearSel();
     const head = mode === 'grid' ? 0 : 30;
@@ -239,12 +266,12 @@ export function FileView({ pane }) {
   const onDblClick = (ev) => {
     if (ev.target.closest('.rename, .col-resize')) return;
     const e = entryAt(ev.target);
-    if (e) app.ops.open(e);
+    if (e) app.ops.open(e, { pane });
   };
 
   const onContextMenu = (ev) => {
     ev.preventDefault(); focus();
-    if (ev.target.closest('.rename')) return;
+    if (quiet || ev.target.closest('.rename')) return;
     const e = entryAt(ev.target);
     if (e) {
       if (!pane.sel.has(e.path)) pane.selectOnly([e.path]);
@@ -270,6 +297,8 @@ export function FileView({ pane }) {
     const paths = pane.sel.has(path) ? pane.selectedPaths() : [path];
     if (!pane.sel.has(path)) pane.selectOnly([path]);
     app.drag = { paths, side: pane.side };
+    // A real Windows drag, so files can be dropped into any program as well as in here.
+    if (inApp) { ev.preventDefault(); native('drag', { paths }); return; }
     ev.dataTransfer.setData('text/plain', paths.join('\n'));
     ev.dataTransfer.effectAllowed = 'copyMove';
     const ghost = document.createElement('div');
@@ -283,7 +312,7 @@ export function FileView({ pane }) {
     const internal = !!app.drag;
     const hasFiles = ev.dataTransfer.types.includes('Files');
     if (!internal && !hasFiles) return;
-    const t = dropTargetOf(ev);
+    const t = quiet ? null : dropTargetOf(ev);
     if (!t || (internal && app.drag.paths.some((p) => samePath(p, t)))) { if (drop) setDrop(null); return; }
     ev.preventDefault();
     ev.dataTransfer.dropEffect = hasFiles && !internal ? 'copy' : (ev.ctrlKey || ev.metaKey ? 'copy' : 'move');
@@ -291,12 +320,12 @@ export function FileView({ pane }) {
   };
   const onDragLeave = (ev) => { if (!ev.currentTarget.contains(ev.relatedTarget)) setDrop(null); };
   const onDrop = (ev) => {
-    const t = dropTargetOf(ev);
+    const t = quiet ? null : dropTargetOf(ev);
     setDrop(null);
     if (!t) return;
     ev.preventDefault();
     if (app.drag) { const paths = app.drag.paths; app.drag = null; app.ops.drop(paths, t, ev); }
-    else if (ev.dataTransfer.files?.length) app.ops.uploadDrop(ev.dataTransfer, t);
+    else if (ev.dataTransfer.types.includes('Files')) app.ops.dropFiles(ev, t);
   };
   const onDragEnd = () => { app.drag = null; setDrop(null); };
 
@@ -342,17 +371,18 @@ export function FileView({ pane }) {
 
   /* ---------------------------------- render ---------------------------------- */
 
-  const tokens = searching && pane.search?.q ? pane.search.q.toLowerCase().split(/\s+/).filter((t) => t && !t.startsWith('-')) : null;
+  const tokens = searching && pane.search?.q ? pane.search.q.toLowerCase().replace(/"/g, '').split(/[\s\\/*]+/).filter((t) => t && !t.startsWith('-') && !/^\w+:/.test(t)) : null;
   const clipCut = (p) => app.ops.isCut(p);
   const cell = (k, e) => {
     if (k === 'size') {
-      const n = e.isDir ? pane.dirSizes.get(e.path) : e.size;
+      const n = e.isDir ? (pane.dirSizes.get(e.path) ?? e.dirSize) : e.size;
       return html`<div class="c c-size">${n === undefined ? '' : fmtBytes(n)}</div>`;
     }
     if (k === 'loc') return html`<div class="c c-loc" title=${parentPath(e.path)}>${parentPath(e.path)}</div>`;
     return html`<div class=${'c c-' + k}>${COL_DEFS[k].get(e)}</div>`;
   };
 
+  const sortedBy = searching ? pane.search?.sortKey : pane.sortKey;
   const visible = layout.lines.slice(range[0], range[1]);
   const showHead = mode !== 'grid' && pane.items.length > 0;
   const empty = !pane.loading && !pane.error && pane.items.length === 0;
@@ -362,8 +392,8 @@ export function FileView({ pane }) {
       onDragStart=${onDragStart} onDragOver=${onDragOver} onDragLeave=${onDragLeave} onDrop=${onDrop} onDragEnd=${onDragEnd}
       style=${{ '--tpl': tpl, '--minw': `${minW}px`, '--icon': `${iconSize}px`, '--rowh': `${rowH}px` }}>
     ${showHead && html`<div class="fv-head" onContextMenu=${headerMenu}>
-      <div class=${cls('h', 'h-name', pane.sortKey === 'name' && 'on')} onClick=${() => pane.setSort('name')}>Name<${SortArrow} pane=${pane} k="name" /></div>
-      ${cols.map((k) => html`<div class=${cls('h', 'h-' + k, k === 'size' && 'right', pane.sortKey === k && 'on')} onClick=${() => k !== 'loc' && pane.setSort(k)}>
+      <div class=${cls('h', 'h-name', sortedBy === 'name' && 'on')} onClick=${() => pane.setSort('name')}>Name<${SortArrow} pane=${pane} k="name" /></div>
+      ${cols.map((k) => html`<div class=${cls('h', 'h-' + k, k === 'size' && 'right', sortedBy === k && 'on')} onClick=${() => k !== 'loc' && pane.setSort(k)}>
         ${COL_DEFS[k].label}<${SortArrow} pane=${pane} k=${k} /><span class="col-resize" onMouseDown=${(ev) => startResize(k, ev)} onClick=${(ev) => ev.stopPropagation()}></span></div>`)}
     </div>`}
     <div class="fv-canvas" style=${{ height: `${layout.total}px` }}>
@@ -382,7 +412,7 @@ export function FileView({ pane }) {
             data-path=${e.path} data-dir=${e.isDir ? 1 : 0} draggable=${pane.renaming !== e.path} title=${e.name}>
             <div class="cell-ico" style=${{ height: `${iconSize}px` }}>${e.isDir ? html`<${FolderIcon} size=${Math.round(iconSize * 0.8)} color=${e.label} name=${e.name} />` : html`<${Thumb} e=${e} size=${Math.round(iconSize * 0.8)} />`}</div>
             <div class="cell-name"><${Name} pane=${pane} e=${e} tokens=${tokens} /></div>
-            <div class="cell-sub"><${Marks} e=${e} />${e.isDir ? (pane.dirSizes.has(e.path) ? fmtBytes(pane.dirSizes.get(e.path)) : 'Folder') : fmtBytes(e.size)}</div>
+            <div class="cell-sub"><${Marks} e=${e} />${e.isDir ? (e.dirSize !== undefined ? fmtBytes(e.dirSize) : 'Folder') : fmtBytes(e.size)}</div>
           </div>`)}
         </div>`;
       })}
@@ -392,13 +422,14 @@ export function FileView({ pane }) {
     ${empty && html`<${EmptyState} pane=${pane} />`}
     ${pane.error && html`<${ErrorState} pane=${pane} />`}
     <input ref=${upload} type="file" multiple hidden onChange=${(ev) => { const f = [...ev.currentTarget.files]; ev.currentTarget.value = ''; if (pane.cwd) app.ops.uploadFiles(f, pane.cwd); }} />
-    ${drop === pane.path && pane.view === 'browse' && html`<div class="drop-hint">Drop to ${app.drag ? 'move or copy into' : 'upload to'} <b>${baseName(pane.path)}</b></div>`}
+    ${drop === pane.path && pane.view === 'browse' && html`<div class="drop-hint">Drop into <b>${baseName(pane.path) || pane.path}</b><span>${app.drag ? 'Ctrl copies, Shift moves' : 'Shift moves instead of copying'}</span></div>`}
   </div>`;
 }
 
 function SortArrow({ pane, k }) {
-  if (pane.sortKey !== k) return null;
-  return html`<${Icon} n=${pane.sortDir > 0 ? 'chevU' : 'chevD'} size=${12} class="sort-i" />`;
+  const s = pane.view === 'search' ? pane.search : pane;
+  if (!s || s.sortKey !== k) return null;
+  return html`<${Icon} n=${s.sortDir > 0 ? 'chevU' : 'chevD'} size=${12} class="sort-i" />`;
 }
 
 function Skeleton({ rowH }) {
@@ -409,14 +440,24 @@ function EmptyState({ pane }) {
   if (pane.view === 'search') return null;
   const filtered = !!pane.filter;
   const hidden = !app.settings.showHidden && (pane.data?.entries || []).some((e) => e.hidden);
+  if (filtered) {
+    return html`<div class="empty">
+      <div class="empty-art"><${Icon} n="filter" size=${34} /></div>
+      <h3>Nothing here matches “${pane.filter}”</h3>
+      <p>The filter only looks at this folder. It may be deeper, or somewhere else.</p>
+      <div class="empty-actions">
+        <button class="btn primary" onClick=${() => pane.searchFromFilter('here')}>Search subfolders <kbd>Enter</kbd></button>
+        <button class="btn" onClick=${() => pane.searchFromFilter('all')}>Search the whole PC <kbd>Shift Enter</kbd></button>
+        <button class="btn" onClick=${() => pane.setFilter('')}>Clear filter <kbd>Esc</kbd></button>
+      </div></div>`;
+  }
   return html`<div class="empty">
     <div class="empty-art"><${FolderIcon} size=${64} /></div>
-    <h3>${filtered ? `Nothing matches “${pane.filter}”` : 'This folder is empty'}</h3>
-    <p>${filtered ? 'Try a shorter filter, or press Enter to search subfolders.' : 'Drop files here to upload them, or create something new.'}</p>
+    <h3>This folder is empty</h3>
+    <p>Drop or paste files here, or create something new.</p>
     <div class="empty-actions">
-      ${filtered ? html`<button class="btn" onClick=${() => pane.setFilter('')}>Clear filter</button>`
-        : html`<button class="btn" onClick=${() => app.ops.newFolder(pane)}><${Icon} n="folderPlus" /> New folder</button>
-               <button class="btn" onClick=${() => app.ops.newFile(pane)}><${Icon} n="filePlus" /> New file</button>`}
+      <button class="btn" onClick=${() => app.ops.newFolder(pane)}><${Icon} n="folderPlus" /> New folder</button>
+      <button class="btn" onClick=${() => app.ops.newFile(pane)}><${Icon} n="filePlus" /> New file</button>
       ${hidden && html`<button class="btn" onClick=${() => app.setSettings({ showHidden: true })}><${Icon} n="eye" /> Show hidden files</button>`}
     </div></div>`;
 }

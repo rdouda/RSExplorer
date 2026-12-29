@@ -3,6 +3,7 @@ import { app } from '../state/app.js';
 import { useEmit } from '../lib/store.js';
 import { Icon, FolderIcon } from '../lib/icons.js';
 import { get } from '../lib/api.js';
+import { inApp, native } from '../lib/native.js';
 import { baseName, clamp, cls, debounce, fmtBytes, pathSegments, plural, samePath, parentPath } from '../lib/util.js';
 import { byId, isEnabled, shortcutOf, runCommand } from '../state/commands.js';
 
@@ -31,7 +32,7 @@ function TabBar() {
     ]);
   };
   return html`<header class="tabbar">
-    <div class="brand" title="RSExplorer"><${FolderIcon} size=${20} /><b>RSExplorer</b></div>
+    <div class="brand" title="RSExplorer"><img src="/icon.png" width="18" height="18" alt="" draggable="false" /></div>
     <div class="tabs" role="tablist">
       ${app.tabs.map((t) => {
         const p = t.pane;
@@ -49,12 +50,21 @@ function TabBar() {
       })}
       <button class="tb new-tab" title=${Tip('New tab', 'newTab')} aria-label="New tab" onClick=${() => runCommand('newTab')}><${Icon} n="plus" /></button>
     </div>
-    <div class="tabbar-end">
-      <button class="palette-btn" onClick=${() => app.openPalette()} title=${Tip('Search everything', 'palette')}><${Icon} n="search" size=${14} /><span>Search or jump to…</span><kbd>${shortcutOf('palette')}</kbd></button>
-      <button class="tb" title="Toggle theme" aria-label="Toggle theme" onClick=${() => app.setSettings({ theme: document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches) ? 'light' : 'dark' })}><${Icon} n=${(document.documentElement.dataset.theme === 'dark' || (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches)) ? 'sun' : 'moon'} /></button>
-      <button class="tb" title=${Tip('Settings', 'settings')} aria-label="Settings" onClick=${() => runCommand('settings')}><${Icon} n="sliders" /></button>
-    </div>
+    <div class="tabbar-drag"></div>
+    ${inApp && html`<${WindowButtons} />`}
   </header>`;
+}
+
+/** Minimise, maximise and close. The top edge resizes the window; the other three are native. */
+function WindowButtons() {
+  const max = app.maximized;
+  const edge = (e) => (ev) => { if (ev.button === 0) { ev.preventDefault(); native('resize', { edge: e }); } };
+  return html`<div class="winbtns">
+    <button title="Minimise" aria-label="Minimise" onClick=${() => native('min')}><${Icon} n="winMin" size=${15} /></button>
+    <button title=${max ? 'Restore' : 'Maximise'} aria-label=${max ? 'Restore' : 'Maximise'} onClick=${() => native('max')}><${Icon} n=${max ? 'winRestore' : 'winMax'} size=${15} /></button>
+    <button class="x" title="Close" aria-label="Close" onClick=${() => app.closeWindow()}><${Icon} n="close" size=${16} /></button>
+    ${!max && html`<i class="edge n" onMouseDown=${edge('n')}></i><i class="edge nw" onMouseDown=${edge('nw')}></i><i class="edge ne" onMouseDown=${edge('ne')}></i>`}
+  </div>`;
 }
 
 /* ---------------------------------- address bar --------------------------------- */
@@ -86,7 +96,8 @@ export function AddressBar({ pane, compact = false }) {
     window.addEventListener('fx:focus-address', h);
     return () => window.removeEventListener('fx:focus-address', h);
   }, [pane, loc, compact]);
-  useEffect(() => { const el = crumbs.current; if (el) el.scrollLeft = el.scrollWidth; });
+  // Long paths show their end; the start fades out only when something is hidden there.
+  useEffect(() => { const el = crumbs.current; if (el) { el.scrollLeft = el.scrollWidth; el.classList.toggle('cut', el.scrollLeft > 0); } });
 
   const fetchSugg = useRef(debounce(async (v) => {
     const out = [];
@@ -158,28 +169,34 @@ function Toolbar() {
   useEmit(app, app.pane);
   const pane = app.pane;
   const f = useRef(null);
+  const [tip, setTip] = useState(false);
+  useEffect(() => { if (pane.view !== 'browse') setTip(false); }, [pane.view]);
   useEffect(() => {
     const h = () => { f.current?.focus(); f.current?.select(); };
     window.addEventListener('fx:focus-filter', h);
     return () => window.removeEventListener('fx:focus-filter', h);
   }, []);
-  const showFilter = pane.view === 'browse' || pane.view === 'home';
+  const showFilter = pane.view === 'browse';
   return html`<div class="toolbar">
     <div class="nav">
       <${CmdBtn} id="back" /><${CmdBtn} id="forward" /><${CmdBtn} id="up" /><${CmdBtn} id="refresh" />
     </div>
     ${app.paneB ? html`<div class="grow"></div>` : html`<${AddressBar} pane=${pane} />`}
-    ${showFilter && html`<label class="filter"><${Icon} n="filter" size=${14} />
-      <input ref=${f} value=${pane.filter} placeholder=${pane.view === 'browse' ? 'Filter this folder' : 'Search files…'} spellcheck="false"
-        title="Type to filter. Press Enter to search subfolders."
-        onInput=${(e) => (pane.view === 'browse' ? pane.setFilter(e.currentTarget.value) : null)}
+    ${showFilter && html`<div class="filter-box"><label class="filter"><${Icon} n="filter" size=${14} />
+      <input ref=${f} value=${pane.filter} placeholder="Filter this folder" spellcheck="false" aria-describedby="filter-tip"
+        onFocus=${() => setTip(true)} onBlur=${() => setTip(false)}
+        onInput=${(e) => pane.setFilter(e.currentTarget.value)}
         onKeyDown=${(e) => {
           e.stopPropagation();
-          if (e.key === 'Escape') { if (pane.view === 'browse') pane.setFilter(''); e.currentTarget.blur(); }
-          if (e.key === 'Enter') { const q = e.currentTarget.value.trim(); if (pane.view === 'browse') { pane.setFilter(''); } pane.openSearch({ q, base: pane.view === 'browse' ? pane.path : null, scope: pane.view === 'browse' ? 'here' : 'all', run: true }); e.currentTarget.blur(); }
+          if (e.key === 'Escape') { pane.setFilter(''); e.currentTarget.blur(); }
+          if (e.key === 'Enter') { e.preventDefault(); pane.searchFromFilter(e.shiftKey ? 'all' : 'here'); }
         }} />
       ${pane.filter && html`<button class="x" aria-label="Clear filter" onClick=${() => { pane.setFilter(''); f.current?.focus(); }}><${Icon} n="close" size=${12} /></button>`}
-    </label>`}
+    </label>
+    ${tip && !(pane.filter && !pane.items.length) && html`<div class="filter-tip" id="filter-tip" onMouseDown=${(e) => e.preventDefault()}>
+      <button onClick=${() => pane.searchFromFilter('here')}><span>Search subfolders too<small>With filters for type, size, date and contents</small></span><kbd>Enter</kbd></button>
+      <button onClick=${() => pane.searchFromFilter('all')}><span>Search the whole PC</span><kbd>Shift Enter</kbd></button></div>`}</div>`}
+    <button class="palette-btn" onClick=${() => app.openPalette()} title=${Tip('Search every file on this PC', 'palette')}><${Icon} n="search" size=${14} /><span>Search this PC</span><kbd>${shortcutOf('palette')}</kbd></button>
   </div>`;
 }
 
@@ -208,6 +225,7 @@ function CommandBar() {
     app.showMenu(r.left, r.bottom + 4, [mk('newFolder'), mk('newFile'), mk('newMd'), { type: 'sep' }, mk('upload')]);
   };
   const inBrowse = pane.view === 'browse';
+  if (!inBrowse && pane.view !== 'search') return html`<div class="cmdbar bare"></div>`;
   return html`<div class="cmdbar">
     <button class=${cls('tb primary', !inBrowse && 'dis')} disabled=${!inBrowse} onClick=${newMenu} title="Create new…"><${Icon} n="plus" /><span>New</span><${Icon} n="chevD" size=${12} class="caret" /></button>
     <span class="vsep"></span>
@@ -235,7 +253,6 @@ function StatusBar() {
   const pane = app.pane;
   const sel = pane.selectedEntries();
   const selSize = sel.filter((e) => !e.isDir).reduce((n, e) => n + e.size, 0);
-  const st = app.indexStatus;
   const jobs = app.activeJobs;
   const cb = app.clipboard;
   let left = '';
@@ -243,10 +260,10 @@ function StatusBar() {
     const total = pane.items.length;
     left = pane.filter ? `${plural(total, 'match', 'matches')}` : plural(total, 'item');
     if (sel.length) left += `  ·  ${sel.length} selected${selSize ? ` (${fmtBytes(selSize)})` : ''}`;
-    else if (pane.data.totalSize) left += `  ·  ${fmtBytes(pane.data.totalSize)}`;
+    else if (pane.data.totalSize && !pane.filter) left += `  ·  ${fmtBytes(pane.data.totalSize)}`;
   } else if (pane.view === 'search' && pane.search) {
     const s = pane.search;
-    left = s.mode === 'content' ? `${plural(s.matches.length, 'match', 'matches')} in ${plural(s.matchedFiles, 'file')}` : `${s.total.toLocaleString()} results${s.totalSize ? `  ·  ${fmtBytes(s.totalSize)}` : ''}${s.tookMs ? `  ·  ${s.tookMs} ms` : ''}`;
+    left = s.mode === 'content' ? `${plural(s.matches.length, 'match', 'matches')} in ${plural(s.matchedFiles, 'file')}` : `${s.total.toLocaleString()} results${s.totalSize ? `  ·  ${fmtBytes(s.totalSize)}` : ''}${s.tookMs ? `  ·  found in ${s.tookMs} ms` : ''}`;
     if (sel.length) left += `  ·  ${sel.length} selected`;
   }
   const drive = pane.view === 'browse' && app.drives.length ? app.drives.filter((d) => pane.path && pane.path.toLowerCase().startsWith(d.mount.toLowerCase())).sort((a, b) => b.mount.length - a.mount.length)[0] : null;
@@ -255,9 +272,6 @@ function StatusBar() {
     <div class="st-right">
       ${cb && html`<span class="st-chip" title=${cb.paths.join('\n')}><${Icon} n=${cb.mode === 'cut' ? 'cut' : 'copy'} size=${12} />${plural(cb.paths.length, 'item')} ${cb.mode === 'cut' ? 'cut' : 'copied'}</span>`}
       ${drive && html`<span class="st-chip" title=${`${drive.mount} — ${fmtBytes(drive.free)} free of ${fmtBytes(drive.total)}`}><${Icon} n="drive" size=${12} />${fmtBytes(drive.free)} free</span>`}
-      ${st?.running ? html`<button class="st-btn" title="Indexing — click to cancel" onClick=${() => app.ops && fetch('/api/index/cancel', { method: 'POST', headers: { 'X-Requested-With': 'rsexplorer' } })}><span class="spin"></span>Indexing ${st.scanned.toLocaleString()} items</button>`
-        : app.roots.length ? html`<button class="st-btn" onClick=${() => pane.showView('overview')} title="Open the index overview"><${Icon} n="database" size=${12} />${plural(app.roots.reduce((n, r) => n + r.fileCount, 0), 'file')} indexed</button>`
-        : html`<button class="st-btn" onClick=${() => pane.view === 'browse' && app.startIndex([pane.path])} title="Index the current folder to enable fast search"><${Icon} n="database" size=${12} />Not indexed</button>`}
       <button class=${cls('st-btn', jobs.length && 'busy')} onClick=${() => { app.tasksOpen = !app.tasksOpen; app.emit(); }} title="Background tasks">
         ${jobs.length ? html`<span class="spin"></span>${plural(jobs.length, 'task')}` : html`<${Icon} n="clipboardList" size=${12} />Tasks`}</button>
     </div>

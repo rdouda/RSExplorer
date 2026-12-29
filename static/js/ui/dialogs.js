@@ -197,10 +197,10 @@ function Settings({ close }) {
   useEmit(app);
   const [tab, setTab] = useState('look');
   const s = app.settings;
-  const [ign, setIgn] = useState((s.indexIgnore || []).join('\n'));
-  const tabs = [['look', 'Appearance', 'sun'], ['files', 'Files', 'folder'], ['index', 'Search index', 'database'], ['about', 'About', 'info']];
-  const saveIgnore = () => app.setSettings({ indexIgnore: ign.split(/[\n,]/).map((x) => x.trim()).filter(Boolean) });
-  return html`<${DialogFrame} title="Settings" icon="sliders" close=${close} foot=${html`<button class="btn primary" onClick=${() => { saveIgnore(); close(null); }}>Done</button>`}>
+  const info = app.appInfo, win = info?.integration || {}, ix = app.index;
+  const tabs = [['look', 'Appearance', 'sun'], ['files', 'Files', 'folder'], ...(info?.window ? [['win', 'Windows', 'windows']] : []), ['index', 'Search', 'database'], ['about', 'About', 'info']];
+  const plug = async (key, on) => { try { const r = await post('/api/app/integration', { key, on }); app.appInfo = { ...info, integration: r.integration }; app.emit(); } catch (e) { app.toast(e.message, { kind: 'error' }); } };
+  return html`<${DialogFrame} title="Settings" icon="sliders" close=${close} foot=${html`<button class="btn primary" onClick=${() => close(null)}>Done</button>`}>
     <div class="set">
       <nav class="set-nav">${tabs.map(([k, l, ic]) => html`<button class=${cls(tab === k && 'on')} onClick=${() => setTab(k)}><${Icon} n=${ic} size=${15} />${l}</button>`)}</nav>
       <div class="set-body">
@@ -213,23 +213,31 @@ function Settings({ close }) {
           <div class="seg-ctl wide">${[['comfortable', 'Comfortable'], ['compact', 'Compact']].map(([k, l]) => html`<button class=${cls(s.density === k && 'on')} onClick=${() => app.setSettings({ density: k })}>${l}</button>`)}</div>`}
         ${tab === 'files' && html`
           <${Switch} label="Show hidden files" desc="Dotfiles, and items marked hidden or system on Windows." on=${s.showHidden} onChange=${(v) => app.setSettings({ showHidden: v })} />
+          <${Switch} label="Open pictures, videos, music and PDFs here" desc="Double-click plays or shows them at once. Ctrl+Shift+Enter always uses the default program." on=${s.openInside} onChange=${(v) => app.setSettings({ openInside: v })} />
+          <${Switch} label="Play videos silently when selected" desc="In the details pane on the right." on=${s.autoplay} onChange=${(v) => app.setSettings({ autoplay: v })} />
           <${Switch} label="Folders first" desc="Keep folders above files when sorting." on=${s.foldersFirst} onChange=${(v) => app.setSettings({ foldersFirst: v })} />
           <${Switch} label=${`Ask before moving to the ${app.ops.trashName}`} desc="You can always undo with Ctrl+Z. Permanent deletes always ask." on=${s.confirmDelete} onChange=${(v) => app.setSettings({ confirmDelete: v })} />
           <h3>Default view</h3>
           <div class="seg-ctl wide">${[['details', 'Details'], ['compact', 'Compact'], ['grid', 'Icons']].map(([k, l]) => html`<button class=${cls(s.viewMode === k && 'on')} onClick=${() => { app.setSettings({ viewMode: k }); app.pane.setView(k); }}>${l}</button>`)}</div>`}
-        ${tab === 'index' && html`
-          <p class="set-p">The index makes name search instant across everything you add here, and powers folder sizes, the storage analyzer and duplicate finder.</p>
-          <h3>Indexed folders</h3>
-          ${app.roots.length === 0 && html`<p class="muted">Nothing indexed yet. Right-click any folder and choose “Index for search”.</p>`}
-          ${app.roots.map((r) => html`<div class="root-row"><${FolderIcon} size=${18} /><div><b class="mono">${r.path}</b><small>${plural(r.fileCount, 'file')}, ${fmtBytes(r.totalSize)}, updated ${relTime(r.indexedAt)}</small></div>
-            <button class="btn sm" onClick=${() => app.startIndex([r.path])}>Refresh</button><button class="btn sm danger" onClick=${() => app.removeRoot(r.path)}>Remove</button></div>`)}
-          ${app.roots.length > 1 && html`<button class="btn" onClick=${() => app.startIndex(app.roots.map((r) => r.path))}><${Icon} n="refresh" /> Refresh all</button>`}
-          <h3>Skip these folder names</h3>
-          <textarea class="fld" rows="3" spellcheck="false" value=${ign} onInput=${(e) => setIgn(e.currentTarget.value)} onBlur=${saveIgnore} placeholder="node_modules\n.git"></textarea>
-          <${Switch} label="Skip names starting with a dot" on=${s.indexSkipHidden} onChange=${(v) => app.setSettings({ indexSkipHidden: v })} />`}
+        ${tab === 'win' && html`
+          <${Switch} label="Use for folders and Win+E" desc="Folders opened from the desktop and most programs, and the Win+E shortcut, come here instead of Windows Explorer." on=${!!win.default} onChange=${(v) => plug('default', v)} />
+          <${Switch} label="“Open in RSExplorer” in the right-click menu" desc="On folders and drives in Windows Explorer and on the desktop." on=${!!win.menu} onChange=${(v) => plug('menu', v)} />
+          <${Switch} label="Start with Windows" desc="Waits quietly in the tray, so the first window opens instantly." on=${!!win.startup} onChange=${(v) => plug('startup', v)} />
+          <${Switch} label="Keep running when closed" desc="Closing the window leaves RSExplorer in the tray. Turn off to quit instead." on=${s.closeToTray} onChange=${(v) => app.setSettings({ closeToTray: v, trayHint: true })} />
+          <${Switch} label="Search from anywhere with Ctrl+Alt+Space" desc="Works in every program while RSExplorer is running." on=${s.hotkey} onChange=${(v) => app.setSettings({ hotkey: v })} />`}
+        ${tab === 'index' && ix && html`
+          <p class="set-p">RSExplorer learns all fixed drives by itself and follows every change, so there is nothing to set up. Windows system files are left out. Contents of package and cache folders are measured but not searched.</p>
+          <dl class="pr">
+            <div class="pr-row"><dt>Status</dt><dd>${{ first: `Learning this PC, ${Math.round(ix.progress * 100)}%`, catchup: 'Checking for changes made while closed', idle: 'Up to date', waiting: 'Starting' }[ix.phase]}</dd></div>
+            <div class="pr-row"><dt>Searchable</dt><dd>${plural(ix.items, 'file or folder', 'files and folders')}</dd></div>
+            <div class="pr-row"><dt>Drives</dt><dd>${ix.roots.map((r) => `${r.path} ${fmtBytes(r.size)}`).join(', ')}</dd></div>
+            <div class="pr-row"><dt>Memory</dt><dd>${fmtBytes(ix.memory)}</dd></div>
+          </dl>
+          <p class="set-p">It uses a small part of one processor core, more when you are away, and stops for full-screen games and battery saver.</p>
+          <${Switch} label="Pause background updates" desc="Search keeps working with what is already known. Turns itself off when you restart." on=${ix.paused} onChange=${(v) => app.pauseIndex(v)} />`}
         ${tab === 'about' && html`
-          <div class="about"><${FolderIcon} size=${56} /><div><b>RSExplorer</b><span>A fast local file explorer — Rust server, Preact UI, SQLite index.</span></div></div>
-          <p class="set-p">Everything runs on your machine, bound to 127.0.0.1. Changes you make here are saved in the app’s database.</p>
+          <div class="about"><img src="/icon.png" width="56" height="56" alt="" /><div><b>RSExplorer</b><span>Version ${info?.version || ''}</span></div></div>
+          <p class="set-p">Your files, searches and settings stay on this PC.</p>
           <button class="btn" onClick=${() => { close(null); setTimeout(() => app.custom((c) => ShortcutsDialog({ close: c }), { width: 640 }), 0); }}><${Icon} n="keyboard" /> Keyboard shortcuts</button>`}
       </div>
     </div>
@@ -241,7 +249,7 @@ export const SettingsDialog = (p) => html`<${Settings} ...${p} />`;
 
 const GROUPS = [
   ['Navigate', ['back', 'forward', 'up', 'refresh', 'address', 'filter', 'palette', 'search']],
-  ['Select and open', ['selectAll', 'open', 'openTab', 'quickLook', 'properties']],
+  ['Select and open', ['selectAll', 'open', 'openOutside', 'openTab', 'quickLook', 'winMenu', 'properties']],
   ['Edit', ['cut', 'copy', 'paste', 'copyPath', 'rename', 'delete', 'deletePerm', 'undo', 'redo', 'newFolder', 'newFile', 'pin']],
   ['Tabs and panes', ['newTab', 'closeTab', 'reopenTab', 'nextTab', 'split', 'switchPane', 'copyOther', 'moveOther']],
   ['View', ['toggleHidden', 'toggleSidebar', 'toggleDetails', 'viewDetails', 'viewCompact', 'viewGrid', 'settings']],
@@ -255,9 +263,9 @@ function Shortcuts({ close }) {
         <div class="key-row"><span>Extend selection</span><span class="kk"><kbd>Shift</kbd> + <kbd>↑</kbd><kbd>↓</kbd></span></div>
         <div class="key-row"><span>Copy instead of move when dragging</span><span class="kk"><kbd>Ctrl</kbd></span></div>
         <div class="key-row"><span>Open folder in a new tab</span><span class="kk"><kbd>Middle click</kbd></span></div>
+        <div class="key-row"><span>Search from any program</span><span class="kk"><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd></span></div>
         <div class="key-row"><span>Zoom icons</span><span class="kk"><kbd>Ctrl</kbd> + <kbd>scroll</kbd></span></div>
       </section></div>
-    <p class="muted small">Tip: install this page as an app (browser menu → Install) to use Ctrl+T and Ctrl+W without the browser grabbing them.</p>
   </${DialogFrame}>`;
 }
 export const ShortcutsDialog = (p) => html`<${Shortcuts} ...${p} />`;
