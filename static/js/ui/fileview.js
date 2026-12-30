@@ -24,7 +24,7 @@ function buildLayout(pane, mode, width, rowH, iconSize) {
     const want = iconSize + 26;
     const cols = Math.max(1, Math.floor((width - pad * 2) / want));
     const cw = (width - pad * 2) / cols;
-    const ch = iconSize + 50;
+    const ch = iconSize + 74; // icon, two lines of name, size and padding
     y = pad - 4;
     for (const g of groups) {
       if (grouped) { lines.push({ t: 'h', y, h: 34, g }); y += 34; }
@@ -62,7 +62,7 @@ function Thumb({ e, size }) {
   if (!ok) return html`<${FileIcon} ext=${e.ext} size=${size} />`;
   if (previewKind(e) === 'video') return html`<${VideoThumb} e=${e} size=${size} onBad=${() => setBad(true)} />`;
   const src = e.ext === 'svg' ? rawUrl(e.path) : thumbUrl(e, size > 150 ? 512 : 256);
-  return html`<img class="thumb" src=${src} loading="lazy" decoding="async" draggable="false" alt="" onError=${() => setBad(true)} />`;
+  return html`<img class="thumb" src=${src} loading="lazy" decoding="async" draggable=${false} alt="" onError=${() => setBad(true)} />`;
 }
 
 /** A video tile: rest on it and move the mouse to skim through the video. */
@@ -78,7 +78,7 @@ function VideoThumb({ e, size, onBad }) {
     setAt(want.current); seek();
   };
   return html`<span class="vthumb" onMouseEnter=${() => { timer.current = setTimeout(() => setLive(true), 220); }} onMouseLeave=${() => { clearTimeout(timer.current); setLive(false); }} onMouseMove=${move}>
-    <img class="thumb" src=${thumbUrl(e, size > 150 ? 512 : 256)} loading="lazy" decoding="async" draggable="false" alt="" onError=${onBad} />
+    <img class="thumb" src=${thumbUrl(e, size > 150 ? 512 : 256)} loading="lazy" decoding="async" draggable=${false} alt="" onError=${onBad} />
     ${live && html`<video ref=${vid} src=${rawUrl(e.path)} muted preload="auto" onLoadedMetadata=${seek} onSeeked=${seek} onError=${() => setLive(false)}></video><i class="vbar"><b style=${{ width: `${at * 100}%` }}></b></i>`}
     ${!live && html`<${Icon} n="play" size=${clamp(Math.round(size * 0.1), 8, 14)} class="vplay" />`}</span>`;
 }

@@ -93,6 +93,8 @@ struct Win {
     ready: bool,
     waiting: Vec<Value>,
     was_max: bool,
+    /// Sound or video is running, so a hidden window must be left awake.
+    playing: bool,
     /// The page asks to be shown once it has drawn; this is only the fallback.
     show_at: Option<Instant>,
 }
@@ -116,7 +118,13 @@ impl Win {
     fn hide(&mut self) {
         self.window.set_visible(false);
         let _ = self.view.set_visible(false);
-        let _ = self.view.set_memory_usage_level(MemoryUsageLevel::Low);
+        self.rest();
+    }
+
+    /// A window out of sight gives memory back, unless it is playing something.
+    fn rest(&self) {
+        let level = if self.playing || self.window.is_visible() { MemoryUsageLevel::Normal } else { MemoryUsageLevel::Low };
+        let _ = self.view.set_memory_usage_level(level);
     }
 }
 
@@ -164,7 +172,7 @@ impl Shell {
 
         self.next += 1;
         self.last = id;
-        self.wins.push(Win { id, view, window, ready: false, waiting: vec![], was_max: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
+        self.wins.push(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
         Ok(())
     }
 
@@ -224,7 +232,7 @@ impl Shell {
         let id = self.next;
         let view = self.web_view(&window, id, Some(json!({ "quick": true })))?;
         self.next += 1;
-        self.quick = Some(Win { id, view, window, ready: false, waiting: vec![], was_max: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
+        self.quick = Some(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
         Ok(())
     }
 
@@ -398,6 +406,7 @@ impl Shell {
                 w.page(json!({ "type": "dragEnd", "dropped": done }));
             }
             "menu" => { sys::shell_menu(w.window.hwnd(), &paths()); w.page(json!({ "type": "menuDone" })); }
+            "playing" => { w.playing = m["on"].as_bool().unwrap_or(false); w.rest(); }
             "tray" => self.set_tray(m["on"].as_bool().unwrap_or(true)),
             "hotkey" => {
                 self.set_hotkey(m["on"].as_bool().unwrap_or(true));

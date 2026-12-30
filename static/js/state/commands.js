@@ -1,7 +1,9 @@
+import { media, playable } from './media.js';
+import { get } from '../lib/api.js';
 import { app } from './app.js';
 import { inApp, native } from '../lib/native.js';
 import { baseName, parentPath, samePath } from '../lib/util.js';
-import { LABELS, labelName } from '../lib/icons.js';
+import { LABELS, labelName, previewKind } from '../lib/icons.js';
 import { BulkRenameDialog, PropertiesDialog, SettingsDialog, ShortcutsDialog, ZipNameDialog } from '../ui/dialogs.js';
 
 /* Helpers ------------------------------------------------------------------ */
@@ -195,6 +197,16 @@ function labelMenu(entries) {
   ];
 }
 
+/** The music in a folder, or its videos if it has no music. */
+async function playFolder(path) {
+  try {
+    const { entries } = await get('/api/browse', { path });
+    const of = (kind) => entries.filter((e) => !e.isDir && previewKind(e) === kind);
+    const list = of('audio').length ? of('audio') : of('video');
+    if (list.length) media.start(list); else app.toast('There is no music or video in this folder');
+  } catch (e) { app.toast(e.message, { kind: 'error' }); }
+}
+
 export function entryMenu(entries) {
   const pane = app.pane;
   const single = entries.length === 1 ? entries[0] : null;
@@ -205,6 +217,8 @@ export function entryMenu(entries) {
   if (single && isEnabled(byId.runAdmin)) items.push(item('runAdmin'));
   if (entries.some((e) => e.isDir)) items.push(item('openTab'));
   if (single && !single.isDir) items.push(item('quickLook', { label: 'Quick look' }));
+  if (entries.some(playable)) items.push({ label: 'Play next', icon: 'next', onClick: () => media.playNext(entries) }, { label: 'Add to queue', icon: 'list', onClick: () => media.addToQueue(entries) });
+  if (single?.isDir) items.push({ label: 'Play folder', icon: 'play', onClick: () => playFolder(single.path) });
   if (app.otherPane && entries.length) items.push(item('openOther', { label: 'Open in other pane', disabled: !single?.isDir, onClick: () => app.otherPane.open(single.path) }));
   items.push(SEP, item('cut'), item('copy'), ...(single?.isDir ? [item('paste', { disabled: false, onClick: () => app.ops.pasteInto(single.path), label: 'Paste into folder' })] : []));
   items.push(item('copyPath'), SEP);

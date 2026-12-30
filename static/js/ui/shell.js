@@ -33,7 +33,7 @@ function TabBar() {
     ]);
   };
   return html`<header class="tabbar">
-    <div class="brand" title="RSExplorer"><img src="/icon.png" width="18" height="18" alt="" draggable="false" /></div>
+    <div class="brand" title="RSExplorer"><img src="/icon.png" width="18" height="18" alt="" draggable=${false} /></div>
     <div class="tabs" role="tablist">
       ${app.tabs.map((t) => {
         const p = t.pane;

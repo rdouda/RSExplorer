@@ -48,11 +48,11 @@ fn meta_of(path: &Path) -> ApiResult<fs::Metadata> {
 
 pub async fn file_meta(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
     blocking(move || {
-        let path = norm_path(&q.path);
+        let path = typed_path(&q.path);
         let lmd = fs::symlink_metadata(&path).map_err(|e| ApiError::not_found(format!("File not found: {e}")))?;
         let md = fs::metadata(&path).unwrap_or_else(|_| lmd.clone());
-        let name = file_name_of(&q.path);
-        let e = entry_from_md(&path, name, &md, lmd.file_type().is_symlink());
+        let name = file_name_of(&path.to_string_lossy());
+        let e = entry_for(&path, name, &lmd);
         let mime = if md.is_dir() { String::new() } else { mime_guess::from_path(&path).first_or_octet_stream().to_string() };
         Ok(Json(json!({
             "name": e.name, "path": e.path, "parent": parent_of(&e.path),
@@ -61,6 +61,19 @@ pub async fn file_meta(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
             "ext": e.ext, "mime": mime, "readonly": e.readonly, "hidden": e.hidden, "link": e.link,
             "target": if e.link { fs::read_link(&path).ok().map(|t| t.to_string_lossy().to_string()) } else { None },
         })))
+    })
+    .await
+}
+
+/// What a music or video file says about itself, for the player.
+pub async fn media_tags(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
+    blocking(move || {
+        let path = norm_path(&q.path);
+        let md = meta_of(&path)?;
+        // Reading the tags of a file stored online would download it.
+        let online = sys::attr_flags(&md) & crate::fsindex::CLOUD != 0;
+        let [title, artist, album] = if online { Default::default() } else { sys::media_tags(&path) };
+        Ok(Json(json!({ "title": title, "artist": artist, "album": album })))
     })
     .await
 }

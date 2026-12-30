@@ -1,4 +1,5 @@
 import { get, post, uploadFile } from '../lib/api.js';
+import { media } from './media.js';
 import { askDropPaths } from '../lib/native.js';
 import { previewKind } from '../lib/icons.js';
 import { baseName, copyText, parentPath, plural, samePath, uid, volumeOf } from '../lib/util.js';
@@ -182,6 +183,7 @@ export class Ops {
     try {
       const { job, result } = await a.job('/api/fs/delete', { paths, permanent });
       const deleted = result.deleted || [];
+      media.removed(deleted);
       if (job.error) a.toast(job.error, { kind: 'error' });
       await this.afterChange(paths.map(parentPath));
       if (!deleted.length) return [];

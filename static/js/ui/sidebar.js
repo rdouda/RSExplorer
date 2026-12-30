@@ -80,11 +80,13 @@ function Pinned() {
   </section>`;
 }
 
-/** The five folders opened last, newest first. Drives and pinned folders are listed already. */
+/** Folders opened lately: five, or thirty when expanded. Pinned folders and drives are listed already. */
 function Recent() {
   useEmit(app);
   const pane = app.pane;
-  const list = (app.settings.recents || []).filter((r) => parentPath(r.p) && !app.isPinned(r.p)).slice(0, 5);
+  const all = (app.settings.recents || []).filter((r) => parentPath(r.p) && !app.isPinned(r.p)).slice(0, 30);
+  const open = app.settings.recentsOpen;
+  const list = open ? all : all.slice(0, 5);
   if (!list.length) return null;
   return html`<section class="side-sec">
     <h4>Recent</h4>
@@ -93,6 +95,8 @@ function Recent() {
       onContextMenu=${(e) => { e.preventDefault(); app.showMenu(e.clientX, e.clientY, folderNodeMenu(r.p, name)); }} title=${r.p}>
       <${FolderIcon} size=${18} name=${name} /><span class="tn-name" dir="auto">${name}</span>
     </div>`; })}
+    ${all.length > 5 && html`<button class="side-more" aria-expanded=${!!open} onClick=${() => app.setSettings({ recentsOpen: !open })}>
+      <${Icon} n=${open ? 'chevD' : 'chevR'} size=${12} />${open ? 'Show less' : `Show ${all.length - 5} more`}</button>`}
   </section>`;
 }
 

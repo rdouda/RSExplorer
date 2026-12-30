@@ -12,6 +12,7 @@ import { ContextMenu, Toasts, DialogHost, TasksPanel } from './ui/overlays.js';
 import { Palette } from './ui/palette.js';
 import { QuickLook } from './ui/quicklook.js';
 import { Quick } from './ui/quick.js';
+import { PlayerBar } from './ui/player.js';
 
 function Root() {
   useEmit(app, app.ready ? app.pane : null);
@@ -41,6 +42,7 @@ function Root() {
       </main>
       ${showDet && html`<${Splitter} kind="details" /><${Details} />`}
     </div>
+    <${PlayerBar} />
     <${StatusBar} />
     <${ContextMenu} /><${Toasts} /><${DialogHost} /><${TasksPanel} /><${Palette} /><${QuickLook} />
   </div>`;

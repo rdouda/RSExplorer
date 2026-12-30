@@ -210,6 +210,23 @@ mod win {
     /* ---------------------------------- thumbnails -------------------------------- */
 
     /// The picture Windows itself would show: video frames, PDF pages, Office files, app icons.
+    /// Title, artist and album as Windows reads them from a music or video file.
+    pub fn media_tags(p: &Path) -> [Option<String>; 3] {
+        use windows::{core::GUID, Win32::{Foundation::PROPERTYKEY, System::Com::CoTaskMemFree, UI::Shell::IShellItem2}};
+        const SUMMARY: u128 = 0xF29F85E0_4FF9_1068_AB91_08002B27B3D9;
+        const MUSIC: u128 = 0x56A3372E_CE9C_11D2_9F0E_006097C686F6;
+        com();
+        unsafe {
+            let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem2>(PCWSTR(wide(p).as_ptr()), None) else { return Default::default() };
+            [(SUMMARY, 2), (MUSIC, 2), (MUSIC, 4)].map(|(set, pid)| {
+                let text = item.GetString(&PROPERTYKEY { fmtid: GUID::from_u128(set), pid }).ok()?;
+                let value = text.to_string().ok();
+                CoTaskMemFree(Some(text.0 as *const _));
+                value.filter(|v| !v.trim().is_empty())
+            })
+        }
+    }
+
     pub fn shell_thumb(p: &Path, size: u32, icon_ok: bool) -> Option<image::RgbaImage> {
         com();
         unsafe {
@@ -449,6 +466,7 @@ mod other {
     }
     pub fn open_with(_: &Path) {}
     pub fn shell_thumb(_: &Path, _: u32, _: bool) -> Option<image::RgbaImage> { None }
+    pub fn media_tags(_: &Path) -> [Option<String>; 3] { Default::default() }
     pub fn recycle_bin() -> (u64, u64) { (0, 0) }
     pub fn empty_recycle_bin() -> io::Result<()> { Err(io::ErrorKind::Unsupported.into()) }
     pub enum Clipboard { Empty, #[allow(dead_code)] Files { paths: Vec<String>, cut: bool }, #[allow(dead_code)] Image }

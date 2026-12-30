@@ -28,7 +28,7 @@ function PaletteInner() {
 
   const cmdMode = q.startsWith('>');
   const query = cmdMode ? q.slice(1).trim() : q.trim();
-  const pathLike = /^([a-zA-Z]:[\\/]|[\\/]|~)/.test(query);
+  const pathLike = /^([a-zA-Z]:[\\/]|[\\/]|~|%[^%\\/]+%)/.test(query);
 
   const search = useMemo(() => debounce(async (text) => {
     if (!text || text.length < 2) { setFiles([]); setBusy(false); return; }

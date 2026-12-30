@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
@@ -29,6 +29,19 @@ fn required_path(q: &PathQuery) -> ApiResult<std::path::PathBuf> {
 fn io_err(prefix: &str, e: std::io::Error) -> ApiError {
     let ApiError(status, msg) = ApiError::from(e);
     ApiError(status, format!("{prefix}: {msg}"))
+}
+
+/// Opens a folder for listing. Windows denies this on its compatibility
+/// junctions (`Application Data`, `My Documents`…), so follow those to the target.
+fn list_dir(p: &Path) -> std::io::Result<(PathBuf, fs::ReadDir)> {
+    match fs::read_dir(p) {
+        Ok(rd) => Ok((p.to_path_buf(), rd)),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => match fs::read_link(p) {
+            Ok(target) => fs::read_dir(&target).map(|rd| (target, rd)),
+            Err(_) => Err(e),
+        },
+        Err(e) => Err(e),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -112,8 +125,8 @@ fn dir_signature(p: &Path) -> String {
 pub async fn browse(State(st): State<St>, Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
     let p = required_path(&q)?;
     blocking(move || {
+        let (p, rd) = list_dir(&p).map_err(|e| io_err("Cannot open folder", e))?;
         let disp = display_path(&p);
-        let rd = fs::read_dir(&p).map_err(|e| io_err("Cannot open folder", e))?;
 
         // Signature timestamp is taken before listing so a change during the read is not missed.
         let mtime_before = dir_mtime_nanos(&p);
@@ -123,19 +136,7 @@ pub async fn browse(State(st): State<St>, Query(q): Query<PathQuery>) -> ApiResu
             raw_count += 1;
             let md = match item.metadata() { Ok(m) => m, Err(_) => continue };
             let name = item.file_name().to_string_lossy().to_string();
-            if md.file_type().is_symlink() {
-                // Resolve the target so links to folders behave like folders.
-                match fs::metadata(item.path()) {
-                    Ok(target) => entries.push(entry_from_md(&item.path(), name, &target, true)),
-                    Err(_) => {
-                        let mut e = entry_from_md(&item.path(), name, &md, true);
-                        e.is_dir = false;
-                        entries.push(e);
-                    }
-                }
-            } else {
-                entries.push(entry_from_md(&item.path(), name, &md, false));
-            }
+            entries.push(entry_for(&item.path(), name, &md));
         }
 
         // Folder sizes are already known to the index.
@@ -216,7 +217,7 @@ pub async fn complete(Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
         let split = t.rfind(['\\', '/']);
         let Some(i) = split else { return Ok(Json(json!({ "items": [] }))) };
         let (dir, prefix) = (&t[..=i], t[i + 1..].to_lowercase());
-        let Ok(rd) = fs::read_dir(norm_path(dir)) else { return Ok(Json(json!({ "items": [] }))) };
+        let Ok(rd) = list_dir(&typed_path(dir)).map(|(_, rd)| rd) else { return Ok(Json(json!({ "items": [] }))) };
         let mut items: Vec<(String, String)> = rd
             .flatten()
             .filter(|e| e.metadata().map(|m| m.is_dir()).unwrap_or(false) || fs::metadata(e.path()).map(|m| m.is_dir()).unwrap_or(false))
@@ -238,10 +239,10 @@ pub async fn subdirs(Query(q): Query<PathQuery>) -> ApiResult<Json<Value>> {
         let rd = fs::read_dir(&p).map_err(|e| io_err("Cannot open folder", e))?;
         let mut dirs: Vec<Entry> = Vec::new();
         for item in rd.flatten() {
-            let Ok(md) = fs::metadata(item.path()) else { continue };
-            if !md.is_dir() { continue; }
+            let Ok(md) = item.metadata() else { continue };
             let name = item.file_name().to_string_lossy().to_string();
-            dirs.push(entry_from_md(&item.path(), name, &md, false));
+            let entry = entry_for(&item.path(), name, &md);
+            if entry.is_dir { dirs.push(entry); }
         }
         dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         let list: Vec<Value> = dirs
@@ -412,5 +413,48 @@ mod tests {
         assert_eq!(all[2], ("D:\\B\\x.txt".into(), "d:\\b".into()));
         labels_deleted(&c, "d:\\b");
         assert_eq!(c.query_row("SELECT COUNT(*) FROM labels", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod junction_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn run(program: &str, args: &[&str]) {
+        let out = Command::new(program).args(args).output().unwrap();
+        assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stdout));
+    }
+
+    #[test]
+    fn compatibility_junctions_are_hidden_and_followed() {
+        let root = std::env::temp_dir().join(format!("rsx-junction-{}", std::process::id()));
+        let (target, link) = (root.join("Roaming"), root.join("Application Data"));
+        fs::create_dir_all(target.join("inside")).unwrap();
+        let (t, l) = (target.to_str().unwrap(), link.to_str().unwrap());
+        run("cmd", &["/c", "mklink", "/J", l, t]);
+        run("attrib", &["+h", "+s", l, "/L"]);
+        run("icacls", &[l, "/deny", "*S-1-1-0:(RD)", "/L"]);
+
+        let denied = fs::read_dir(&link).is_err();
+        let entry = entry_for(&link, "Application Data".into(), &fs::symlink_metadata(&link).unwrap());
+        let listed = list_dir(&link).map(|(p, rd)| (p, rd.count()));
+
+        run("icacls", &[l, "/remove:d", "*S-1-1-0", "/L"]);
+        fs::remove_dir(&link).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(denied, "the junction should refuse to be listed");
+        assert!(entry.hidden && entry.is_dir && entry.link);
+        let (path, count) = listed.unwrap();
+        assert_eq!((path, count), (target, 1));
+    }
+
+    #[test]
+    fn typed_paths_expand_variables() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        assert_eq!(typed_path("\"%systemroot%\\System32\""), PathBuf::from(format!("{windows}\\System32")));
+        assert_eq!(typed_path("C:\\100% %nope_rsx%"), PathBuf::from("C:\\100% %nope_rsx%"));
+        assert_eq!(typed_path("%x %SystemRoot%"), PathBuf::from(format!("%x {windows}")));
     }
 }

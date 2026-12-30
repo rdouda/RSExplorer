@@ -106,6 +106,7 @@ pub fn router(state: St, port: u16) -> Router {
         .route("/index/status", get(indexer::status))
         .route("/index/pause", post(indexer::pause))
         .route("/file/meta", get(files::file_meta))
+        .route("/media/tags", get(files::media_tags))
         .route("/file/text", get(files::file_text))
         .route("/file/hex", get(files::file_hex))
         .route("/file/hash", get(files::file_hash))

@@ -219,6 +219,21 @@ pub fn entry_from_md(path: &Path, name: String, md: &Metadata, link: bool) -> En
     }
 }
 
+/// An entry for `path`, given its own metadata. Links (junctions too) take after
+/// their target, but stay hidden when the link itself is, as in Explorer.
+pub fn entry_for(path: &Path, name: String, own: &Metadata) -> Entry {
+    if !own.file_type().is_symlink() {
+        return entry_from_md(path, name, own, false);
+    }
+    let hidden = is_hidden(&name, own);
+    let mut e = match std::fs::metadata(path) {
+        Ok(target) => entry_from_md(path, name, &target, true),
+        Err(_) => Entry { is_dir: false, ..entry_from_md(path, name, own, true) },
+    };
+    e.hidden |= hidden;
+    e
+}
+
 // ---------------------------------------------------------------------------
 // Path helpers
 // ---------------------------------------------------------------------------
@@ -233,6 +248,40 @@ pub fn norm_path(raw: &str) -> PathBuf {
         }
     }
     PathBuf::from(t)
+}
+
+/// A path the user typed, with `%NAME%` replaced by the environment variable.
+/// A file really called that wins, and unknown names are left as they are.
+pub fn typed_path(raw: &str) -> PathBuf {
+    let path = norm_path(raw);
+    if !cfg!(windows) || !raw.contains('%') || path.exists() {
+        return path;
+    }
+    norm_path(&expand_vars(raw.trim().trim_matches('"')))
+}
+
+fn expand_vars(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('%') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else { break };
+        let name = &after[..end];
+        match std::env::var(name) {
+            Ok(value) if !name.is_empty() => {
+                out.push_str(&rest[..start]);
+                out.push_str(&value);
+                rest = &after[end + 1..];
+            }
+            // Keep this `%`; the next one may open a real name.
+            _ => {
+                out.push_str(&rest[..start + 1]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn display_path(p: &Path) -> String {

@@ -2,7 +2,9 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact.js';
 import { get, rawUrl, thumbUrl } from '../lib/api.js';
 import { Icon, EntryIcon, FileIcon, FolderIcon, previewKind } from '../lib/icons.js';
 import { app } from '../state/app.js';
-import { Player } from './player.js';
+import { Player, Cover } from './player.js';
+import { media, playable } from '../state/media.js';
+import { useEmit } from '../lib/store.js';
 import { highlight } from '../lib/highlight.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { clamp, cls, fmtBytes, fmtDuration, parentPath, plural } from '../lib/util.js';
@@ -55,14 +57,29 @@ export function ImageViewer({ src, alt, onSize }) {
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   });
-  const down = (e) => { if (e.button !== 0) return; drag.current = { x: e.clientX - v.x, y: e.clientY - v.y }; e.currentTarget.setPointerCapture(e.pointerId); };
-  const move = (e) => { if (drag.current) setV((p) => ({ ...p, x: e.clientX - drag.current.x, y: e.clientY - drag.current.y })); };
-  const up = () => { drag.current = null; };
+  // Hold to pan. A release can get lost (menu, lost focus), so a move with no button held ends it too.
+  const moved = useRef(false);
+  const down = (e) => { if (e.button !== 0) return; moved.current = false; drag.current = { x: e.clientX - v.x, y: e.clientY - v.y, fromX: e.clientX, fromY: e.clientY }; e.currentTarget.setPointerCapture(e.pointerId); box.current.classList.add('panning'); };
+  const up = () => { drag.current = null; box.current?.classList.remove('panning'); };
+  const move = (e) => {
+    const d = drag.current;
+    if (!d) return;
+    if (!(e.buttons & 1)) return up();
+    if (Math.abs(e.clientX - d.fromX) + Math.abs(e.clientY - d.fromY) > 4) moved.current = true;
+    const x = e.clientX - d.x, y = e.clientY - d.y;
+    setV((p) => ({ ...p, x, y }));
+  };
+  // Not `dblclick`: the browser fires it only for the second click of a quick run, so a
+  // second double-click right after the first one (clicks 3 and 4) would be lost.
+  const click = (e) => {
+    if (e.detail === 0 || e.detail % 2 || moved.current) return;
+    setV((p) => (p.s === 1 ? { ...p, s: 2.5, x: 0, y: 0 } : { s: 1, x: 0, y: 0, r: p.r }));
+  };
   if (fail) return html`<div class="pv-state"><${Icon} n="image" size=${40} /><p>This image can’t be displayed by the browser.</p></div>`;
-  return html`<div class="imgv" ref=${box} onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onDblClick=${() => setV((p) => (p.s === 1 ? { ...p, s: 2.5, x: 0, y: 0 } : { s: 1, x: 0, y: 0, r: p.r }))}>
-    <img src=${src} alt=${alt || ''} draggable="false" style=${{ transform: `translate(${v.x}px, ${v.y}px) scale(${v.s}) rotate(${v.r}deg)`, cursor: v.s > 1 ? 'grab' : 'zoom-in' }}
+  return html`<div class="imgv" ref=${box} onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up} onLostPointerCapture=${up} onClick=${click}>
+    <img class=${v.r % 180 ? 'turned' : ''} src=${src} alt=${alt || ''} draggable=${false} style=${{ transform: `translate(-50%, -50%) translate(${v.x}px, ${v.y}px) scale(${v.s}) rotate(${v.r}deg)`, cursor: v.s > 1 ? 'grab' : 'zoom-in' }}
       onLoad=${(e) => onSize && onSize(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)} onError=${() => setFail(true)} />
-    <div class="imgv-bar" onPointerDown=${(e) => e.stopPropagation()} onDblClick=${(e) => e.stopPropagation()}>
+    <div class="imgv-bar" onPointerDown=${(e) => e.stopPropagation()} onClick=${(e) => e.stopPropagation()}>
       <button class="tb" aria-label="Zoom out" onClick=${() => zoom(1 / 1.3)}><${Icon} n="minus" size=${15} /></button>
       <button class="tb" onClick=${() => setV((p) => ({ ...p, s: 1, x: 0, y: 0 }))} title="Fit to window">${Math.round(v.s * 100)}%</button>
       <button class="tb" aria-label="Zoom in" onClick=${() => zoom(1.3)}><${Icon} n="plus" size=${15} /></button>
@@ -175,20 +192,35 @@ function ArchivePreview({ e, large }) {
 
 function MediaPreview({ e, kind, large, onMeta, onUnplayable }) {
   const [bad, setBad] = useState(false);
-  if (large) return html`<${Player} e=${e} kind=${kind} onMeta=${onMeta} onUnplayable=${onUnplayable} />`;
+  if (large) return html`<${Player} e=${e} kind=${kind} onMeta=${onMeta} />`;
   if (bad) return html`<${PicturePreview} e=${e} />`;
   const src = rawUrl(e.path);
   const meta = (ev) => onMeta && onMeta({ duration: ev.currentTarget.duration, w: ev.currentTarget.videoWidth, h: ev.currentTarget.videoHeight });
   // Plays silently as soon as the file is selected; a click opens it with sound.
   if (kind === 'video') return html`<div class="pv-vid" onClick=${() => app.ops.open(e)} title="Click to play with sound"><video class="pv-media" src=${src} poster=${thumbUrl(e, 640)} muted loop autoplay=${app.settings.autoplay} preload="metadata" onLoadedMetadata=${meta} onError=${() => setBad(true)} playsinline></video><${Icon} n="play" size=${20} class="vplay" /></div>`;
-  return html`<div class="pv-audio"><${FileIcon} ext=${e.ext} size=${large ? 120 : 84} /><audio src=${src} controls preload="metadata" onLoadedMetadata=${meta}></audio></div>`;
+  return html`<${AudioTile} e=${e} src=${src} meta=${meta} />`;
+}
+
+/** Cover art and a play button: the sound itself belongs to the player at the bottom. */
+function AudioTile({ e, src, meta }) {
+  useEmit(media);
+  const on = media.has(e) && !media.paused;
+  const play = () => {
+    if (media.has(e)) return media.toggle();
+    const pane = app.pane;
+    const list = pane.map.has(e.path) ? pane.order.map((p) => pane.map.get(p)) : [e];
+    media.start(list.filter((x) => playable(x) && previewKind(x) === 'audio'), e);
+  };
+  return html`<div class="pv-audio"><${Cover} e=${e} size=${160} />
+    <button class="btn" onClick=${play}><${Icon} n=${on ? 'pause' : 'play'} /> ${on ? 'Pause' : 'Play'}</button>
+    <audio src=${src} preload="metadata" onLoadedMetadata=${meta}></audio></div>`;
 }
 
 /** The thumbnail Windows has for a file we cannot show ourselves. */
 function PicturePreview({ e, large, fallback }) {
   const [bad, setBad] = useState(false);
   if (bad) return fallback || html`<div class="pv-state"><${EntryIcon} e=${e} size=${large ? 96 : 72} /><p>No preview for this file type.</p></div>`;
-  return html`<div class=${cls('pv-img', large && 'large')}><img src=${thumbUrl(e, large ? 1024 : 640)} alt=${e.name} draggable="false" onError=${() => setBad(true)} /></div>`;
+  return html`<div class=${cls('pv-img', large && 'large')}><img src=${thumbUrl(e, large ? 1024 : 640)} alt=${e.name} draggable=${false} onError=${() => setBad(true)} /></div>`;
 }
 
 /* ------------------------------------- folders ----------------------------------- */
@@ -207,7 +239,7 @@ export function Preview({ e, large = false, onMeta, onUnplayable }) {
   const kind = previewKind(e);
   if (kind === 'image') {
     return large ? html`<${ImageViewer} src=${rawUrl(e.path)} alt=${e.name} onSize=${(w, h) => onMeta && onMeta({ w, h })} />`
-      : html`<div class="pv-img"><img src=${e.ext === 'svg' || e.ext === 'ico' ? rawUrl(e.path) : thumbUrl(e, 640)} alt=${e.name} draggable="false"
+      : html`<div class="pv-img"><img src=${e.ext === 'svg' || e.ext === 'ico' ? rawUrl(e.path) : thumbUrl(e, 640)} alt=${e.name} draggable=${false}
           onLoad=${(ev) => e.ext === 'svg' && onMeta && onMeta({ w: ev.currentTarget.naturalWidth, h: ev.currentTarget.naturalHeight })} onError=${(ev) => { ev.currentTarget.style.display = 'none'; }} /></div>`;
   }
   if (kind === 'video' || kind === 'audio') return html`<${MediaPreview} e=${e} kind=${kind} large=${large} onMeta=${onMeta} onUnplayable=${onUnplayable} />`;

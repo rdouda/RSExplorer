@@ -4,6 +4,7 @@ import { inApp, native } from '../lib/native.js';
 import { baseName, debounce, isInside, samePath, stored, uid } from '../lib/util.js';
 import { Pane } from './pane.js';
 import { Ops } from './ops.js';
+import { media } from './media.js';
 
 const DEFAULTS = {
   theme: 'system', accent: 'cobalt', density: 'comfortable',
@@ -12,7 +13,7 @@ const DEFAULTS = {
   cols: { ctime: false, mtime: true, type: true, size: true },
   colW: { mtime: 160, ctime: 160, type: 140, size: 96, loc: 260 },
   sidebarOpen: true, sidebarW: 248, detailsOpen: true, detailsW: 328,
-  pins: null, recents: [], tabs: [], activeTab: 0, split: false, splitPath: null, treeOpen: [],
+  pins: null, recents: [], recentsOpen: false, tabs: [], activeTab: 0, split: false, splitPath: null, treeOpen: [],
   searchHistory: [], openInside: true, autoplay: true, closeToTray: true, hotkey: true, trayHint: false,
 };
 
@@ -48,6 +49,7 @@ class App extends Emitter {
     this._watchers = new Map();
     this._jobTimer = null;
     this.ops = new Ops(this);
+    media.app = this;
     this._save = debounce(() => this.saveSettings(), 700);
     this.layoutChanged = debounce(() => this._layoutChanged(), 300);
   }
@@ -285,9 +287,12 @@ class App extends Emitter {
   noteVisit(path) {
     const list = [...(this.settings.recents || [])];
     const i = list.findIndex((r) => samePath(r.p, path));
-    if (i >= 0) { const [r] = list.splice(i, 1); list.unshift({ ...r, c: r.c + 1, t: Date.now() }); }
+    // A folder already listed keeps its place; only new ones go on top.
+    if (i >= 0) list[i] = { ...list[i], c: list[i].c + 1, t: Date.now() };
     else list.unshift({ p: path, c: 1, t: Date.now() });
-    this.settings.recents = list.slice(0, 60);
+    // Full: forget the one visited longest ago, wherever it sits.
+    while (list.length > 100) list.splice(list.reduce((old, r, k) => (r.t < list[old].t ? k : old), 0), 1);
+    this.settings.recents = list;
     this.markDirty('recents');
     this._save();
   }
