@@ -2,6 +2,18 @@
 
 The section of a version becomes its release notes, and RSExplorer shows it after updating.
 
+## 1.0.6
+
+- Split view has tabs on both sides. Drag tabs from one side to the other, along the strip to reorder them, or to the left or right edge to split the window. Drop a folder on a strip to open it there.
+- USB sticks and other drives show up a few seconds after you plug them in, and leave when you pull them out. The arrow beside the house in the address bar lists all drives.
+- Recycle Bin in the sidebar: see what you deleted, put it back, or empty it. Drop files on it to delete them.
+- Recent folders stay in place while they are among the first five; any other folder you open goes to the top. Folders with the same name show where they are.
+- More looks: six light and eight dark ones, and six new accent colours, in Settings, Appearance.
+- The text editor lists the files of the folder beside the text, and closes when you press outside it.
+- Clear queue in the player. The queue closes when you press anywhere else.
+- Pressing New, Sort or a path arrow again closes its menu.
+- New tabs open without a flicker, and tabs remember where you had scrolled.
+
 ## 1.0.5
 
 - Archives open inside RSExplorer: look through folders, open a file, or extract one item or everything. Works with ZIP, 7z, RAR, TAR, GZ, BZ2, XZ, ZST, CAB, LZH and ISO.

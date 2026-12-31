@@ -6,6 +6,7 @@ import { Icon, EntryIcon, typeName, previewKind } from '../lib/icons.js';
 import { cls, fmtBytes, fmtDate, fmtDuration, parentPath, samePath } from '../lib/util.js';
 import { Preview } from './preview.js';
 import { canEdit, openEditor } from './editor.js';
+import { useTabsClose } from './overlays.js';
 
 const isMedia = (e) => ['video', 'audio'].includes(previewKind(e));
 
@@ -52,6 +53,8 @@ export function QuickLook() {
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
   }, [q?.path]);
+
+  useTabsClose(!!q, () => app.closeQuickLook());
 
   // The next pictures are fetched ahead, so flipping through a folder never waits.
   useEffect(() => {

@@ -15,6 +15,7 @@ mod files;
 mod fsindex;
 mod indexer;
 mod ops;
+mod recycle;
 mod search;
 mod server;
 #[cfg(windows)]

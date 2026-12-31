@@ -116,11 +116,20 @@ export function Player({ e, kind, onMeta }) {
 
 function Queue({ onClose }) {
   const list = useRef(null);
+  const box = useRef(null);
   useEffect(() => { list.current?.querySelector('.on')?.scrollIntoView({ block: 'center' }); }, []);
+  // A press anywhere else closes it. The buttons of the player stay usable next to it.
+  useEffect(() => {
+    const down = (ev) => { if (!box.current?.contains(ev.target) && !ev.target.closest?.('.player button:not(.player-title, .player-art), .player input, .player .pl-track')) onClose(); };
+    const esc = (ev) => { if (ev.key === 'Escape' && !app.dialogs.length && !app.quickLook && !app.editor) { ev.stopPropagation(); onClose(); } };
+    window.addEventListener('mousedown', down, true);
+    window.addEventListener('keydown', esc, true);
+    return () => { window.removeEventListener('mousedown', down, true); window.removeEventListener('keydown', esc, true); };
+  }, []);
   // A very long queue is shown around the current item.
   const from = Math.max(0, media.index - 50), shown = media.queue.slice(from, from + 250);
-  return html`<div class="queue" role="dialog" aria-label="Queue">
-    <header><b>Queue</b><span>${media.index + 1} of ${media.queue.length}</span><${Btn} icon="close" size=${14} label="Close the queue" onClick=${onClose} /></header>
+  return html`<div class="queue" role="dialog" aria-label="Queue" ref=${box}>
+    <header><b>Queue</b><span>${media.index + 1} of ${media.queue.length}</span><button class="queue-clear" title="Remove everything except what is playing" disabled=${media.queue.length < 2} onClick=${() => media.clearQueue()}>Clear queue</button><${Btn} icon="close" size=${14} label="Close the queue" onClick=${onClose} /></header>
     <div class="queue-list" ref=${list}>${shown.map((e) => html`<div key=${e.path} class=${cls('queue-row', media.has(e) && 'on')}>
       <button class="queue-go" title=${e.path} onClick=${() => media.jump(e)}><${Cover} e=${e} size=${32} /><span dir="auto">${e.name}</span></button>
       <${Btn} icon="close" size=${12} extra="queue-x" label="Remove from the queue" onClick=${() => media.unqueue(e)} /></div>`)}</div>

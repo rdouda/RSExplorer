@@ -7,11 +7,14 @@
 @font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(/fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2"); }
 @font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url(/fonts/ibm-plex-mono-latin-500-normal.woff2) format("woff2"); }
 
-:root {
+/* The page sets `data-theme` to light or dark and `data-style` to a look below. Both also work on a
+   single element, which is how the settings draw their samples. */
+:root { --hue: 262; --chroma: .19; }
+
+:root, [data-theme="light"] {
+  color-scheme: light;
   --tb: 40px;
   --g-system: repeating-linear-gradient(135deg, color-mix(in oklab, var(--text) 26%, var(--surface)) 0 2px, color-mix(in oklab, var(--text) 13%, var(--surface)) 2px 6px);
-  --hue: 262;
-  --chroma: .19;
   --accent: oklch(.55 var(--chroma) var(--hue));
   --accent-fg: #fff;
   --accent-soft: color-mix(in oklab, var(--accent) 11%, var(--surface));
@@ -59,30 +62,8 @@
   --lbl-blue: #3b82f6; --lbl-purple: #9b6bf2; --lbl-gray: #8b93a5;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { color-scheme: dark; }
-}
-:root[data-theme="dark"] { color-scheme: dark; }
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --accent: oklch(.74 calc(var(--chroma) * .78) var(--hue));
-    --accent-fg: #0b0d12;
-    --bg: #0d0f13; --surface: #13161c; --raised: #191d25; --sunken: #0a0c10;
-    --line: #242933; --line-strong: #343b4a;
-    --text: #e8ebf2; --text-2: #b1b8c8; --muted: #7b8498;
-    --danger: #ef6a5e; --ok: #4cc38a; --warn: #e0a850;
-    --folder: #e2ac47; --folder-dark: #b9852a;
-    --shadow-pop: 0 14px 48px rgb(0 0 0 / .55), 0 2px 8px rgb(0 0 0 / .4);
-    --shadow-lift: 0 1px 2px rgb(0 0 0 / .4), 0 4px 14px rgb(0 0 0 / .3);
-    --c-image: #2dc7a6; --c-video: #9b84ff; --c-audio: #f06c9f; --c-pdf: #f06565;
-    --c-doc: #6a9cff; --c-sheet: #4cc579; --c-slide: #f39a55; --c-code: #3cb4e8;
-    --c-text: #9aa3b8; --c-data: #d6a050; --c-archive: #b08be0; --c-exe: #8793b0;
-    --c-font: #e069d6; --c-ebook: #de8a56; --c-game: #8b97b8; --c-other: #8f98ad;
-    --g-video: #338ced; --g-app: #e76624; --g-image: #00a888; --g-archive: #d28e05; --g-audio: #e24d8b; --g-doc: #0aac23; --g-code: #9887ef; --g-packed: #7b8599; --g-other: #4b5365;
-  }
-}
-:root[data-theme="dark"] {
+[data-theme="dark"] {
+  color-scheme: dark;
   --accent: oklch(.74 calc(var(--chroma) * .78) var(--hue));
   --accent-fg: #0b0d12;
   --bg: #0d0f13; --surface: #13161c; --raised: #191d25; --sunken: #0a0c10;
@@ -99,6 +80,20 @@
   --g-video: #338ced; --g-app: #e76624; --g-image: #00a888; --g-archive: #d28e05; --g-audio: #e24d8b; --g-doc: #0aac23; --g-code: #9887ef; --g-packed: #7b8599; --g-other: #4b5365;
 }
 
+/* Looks: only the greys differ, everything else follows from them. */
+[data-style="white"] { --bg: #f0f0f2; --surface: #ffffff; --raised: #ffffff; --sunken: #e8e8eb; --line: #dedee2; --line-strong: #c3c3c9; --text: #151517; --text-2: #434347; --muted: #73737a; }
+[data-style="paper"] { --bg: #ebe3d5; --surface: #f8f3e8; --raised: #fdfaf2; --sunken: #e2d8c6; --line: #d8cdb9; --line-strong: #bcae95; --text: #2a241b; --text-2: #564c3d; --muted: #7f735f; }
+[data-style="sky"] { --bg: #dce7f2; --surface: #f1f7fc; --raised: #ffffff; --sunken: #cfdeec; --line: #c3d3e3; --line-strong: #a2b8cd; --text: #122030; --text-2: #3a4e62; --muted: #647a90; }
+[data-style="sage"] { --bg: #dde7dd; --surface: #f2f7f2; --raised: #fbfefb; --sunken: #d0ddd0; --line: #c4d3c5; --line-strong: #a3b7a5; --text: #17231a; --text-2: #3e5042; --muted: #677b6b; }
+[data-style="blossom"] { --bg: #f3e1e6; --surface: #fdf4f6; --raised: #fffcfd; --sunken: #ead2d9; --line: #e3c9d1; --line-strong: #c8a7b2; --text: #2b171d; --text-2: #5c414a; --muted: #886a74; }
+[data-style="black"] { --bg: #000000; --surface: #050506; --raised: #0c0c0e; --sunken: #000000; --line: #232326; --line-strong: #3a3a3f; --text: #ededf0; --text-2: #b5b5bb; --muted: #82828a; }
+[data-style="graphite"] { --bg: #1a1a1c; --surface: #232326; --raised: #2b2b2f; --sunken: #161618; --line: #3a3a3f; --line-strong: #505057; --text: #ededef; --text-2: #bfbfc6; --muted: #92929b; }
+[data-style="midnight"] { --bg: #0a1120; --surface: #0f1930; --raised: #15213c; --sunken: #070c18; --line: #213152; --line-strong: #324871; --text: #e5ecfa; --text-2: #aebcd8; --muted: #788cb0; }
+[data-style="arctic"] { --bg: #242933; --surface: #2e3440; --raised: #363d4b; --sunken: #1f242d; --line: #434c5e; --line-strong: #596379; --text: #eceff4; --text-2: #c5cddb; --muted: #98a3b8; }
+[data-style="forest"] { --bg: #0b130e; --surface: #111c15; --raised: #17251c; --sunken: #070d09; --line: #22352a; --line-strong: #355040; --text: #e4efe7; --text-2: #afc2b4; --muted: #7a9081; }
+[data-style="plum"] { --bg: #140d1c; --surface: #1c1328; --raised: #251a34; --sunken: #0e0914; --line: #362749; --line-strong: #4f3a69; --text: #eee7f7; --text-2: #c1b3d3; --muted: #9180a8; }
+[data-style="coffee"] { --bg: #17110d; --surface: #201813; --raised: #29201a; --sunken: #100b08; --line: #3b2f27; --line-strong: #56463a; --text: #f1e8df; --text-2: #c9baac; --muted: #998878; }
+
 /* Accent presets (hue + chroma). */
 [data-accent="cobalt"]   { --hue: 262; --chroma: .19; }
 [data-accent="teal"]     { --hue: 192; --chroma: .12; }
@@ -106,6 +101,12 @@
 [data-accent="rose"]     { --hue: 8;   --chroma: .2; }
 [data-accent="amber"]    { --hue: 62;  --chroma: .15; }
 [data-accent="green"]    { --hue: 150; --chroma: .14; }
+[data-accent="indigo"]     { --hue: 280; --chroma: .19; }
+[data-accent="pink"]       { --hue: 345; --chroma: .19; }
+[data-accent="red"]        { --hue: 25; --chroma: .19; }
+[data-accent="orange"]     { --hue: 45; --chroma: .16; }
+[data-accent="lime"]       { --hue: 125; --chroma: .15; }
+[data-accent="sky"]        { --hue: 230; --chroma: .14; }
 [data-accent="graphite"] { --hue: 260; --chroma: .02; }
 
 [data-density="compact"] { --row-h: 28px; --fs: 12.5px; }

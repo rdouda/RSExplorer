@@ -37,9 +37,9 @@ function Root() {
     <${TabBar} /><${Toolbar} /><${CommandBar} />
     <div class=${'body' + (s.sidebarOpen ? '' : ' no-side') + (showDet ? '' : ' no-det')}>
       ${s.sidebarOpen && html`<${Sidebar} /><${Splitter} kind="sidebar" />`}
-      <main class=${'panes' + (app.paneB ? ' two' : '')}>
-        <${PaneHost} pane=${app.tab.pane} key=${app.tab.id} />
-        ${app.paneB && html`<${PaneHost} pane=${app.paneB} key="b" />`}
+      <main class=${'panes' + (app.paneB ? ' two' : '')} style=${{ '--at': s.splitAt }}>
+        <${PaneHost} pane=${app.tabOf('a').pane} key="a" />
+        ${app.paneB && html`<${Splitter} kind="panes" key="s" /><${PaneHost} pane=${app.paneB} key="b" />`}
       </main>
       ${showDet && html`<${Splitter} kind="details" /><${Details} />`}
     </div>

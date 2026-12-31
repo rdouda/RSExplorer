@@ -117,6 +117,12 @@ class Media extends Emitter {
     this.emit();
   }
 
+  /** Forgets everything but what is playing. */
+  clearQueue() {
+    this.base = this.queue = this.current ? [this.current] : [];
+    this.emit();
+  }
+
   /** Files that were deleted, or folders holding them, leave the queue. */
   removed(paths) {
     const gone = (x) => paths.some((p) => isInside(x.path, p));

@@ -2,8 +2,9 @@ import { html, useEffect, useState } from '/vendor/preact.js';
 import { app } from '../state/app.js';
 import { useEmit } from '../lib/store.js';
 import { Icon, FolderIcon, LABELS, labelName } from '../lib/icons.js';
-import { baseName, cls, fmtBytes, parentPath, samePath } from '../lib/util.js';
+import { baseName, cls, driveName, fmtBytes, samePath } from '../lib/util.js';
 import { folderNodeMenu, runCommand } from '../state/commands.js';
+import { RECENT_MORE, RECENT_TOP, whichOne } from '../lib/recents.js';
 
 function dropHandlers(path, setDrop) {
   return {
@@ -46,6 +47,12 @@ function Node({ path, name, top = path, depth = 0, icon, drive, hasChildren = tr
   </div>`;
 }
 
+/** Says where a folder is when another one in the list has the same name. */
+function Which({ path, paths }) {
+  const where = whichOne(path, paths);
+  return where ? html`<small class="tn-in" dir="auto">${where}</small>` : null;
+}
+
 function Pinned() {
   useEmit(app);
   const [over, setOver] = useState(null);
@@ -75,28 +82,29 @@ function Pinned() {
         if (from !== '') app.movePin(+from, i);
         else if (app.drag) { const paths = app.drag.paths; app.drag = null; app.ops.drop(paths, p.path, e); }
       }}>
-      <${FolderIcon} size=${18} name=${p.name} /><span class="tn-name" dir="auto">${p.name}</span>
+      <${FolderIcon} size=${18} name=${p.name} /><span class="tn-name" dir="auto">${p.name}</span><${Which} path=${p.path} paths=${pins.map((x) => x.path)} />
     </div>`)}
   </section>`;
 }
 
-/** Folders opened lately: five, or thirty when expanded. Pinned folders and drives are listed already. */
+/** Folders opened lately, a few or some more when expanded. */
 function Recent() {
   useEmit(app);
   const pane = app.pane;
-  const all = (app.settings.recents || []).filter((r) => parentPath(r.p) && !app.isPinned(r.p)).slice(0, 30);
+  const all = (app.settings.recents || []).filter((r) => app.isRecent(r)).slice(0, RECENT_TOP + RECENT_MORE);
   const open = app.settings.recentsOpen;
-  const list = open ? all : all.slice(0, 5);
+  const list = open ? all : all.slice(0, RECENT_TOP);
   if (!list.length) return null;
+  const paths = list.map((r) => r.p);
   return html`<section class="side-sec">
     <h4>Recent</h4>
     ${list.map((r) => { const name = baseName(r.p) || r.p; return html`<div key=${r.p} class=${cls('tn-row pin', pane.cwd && samePath(pane.cwd, r.p) && 'on')} style=${{ paddingLeft: '10px' }}
       onClick=${() => app.go(r.p)} onAuxClick=${(e) => { if (e.button === 1) { e.preventDefault(); app.newTab(r.p, { activate: false }); } }}
       onContextMenu=${(e) => { e.preventDefault(); app.showMenu(e.clientX, e.clientY, folderNodeMenu(r.p, name)); }} title=${r.p}>
-      <${FolderIcon} size=${18} name=${name} /><span class="tn-name" dir="auto">${name}</span>
+      <${FolderIcon} size=${18} name=${name} /><span class="tn-name" dir="auto">${name}</span><${Which} path=${r.p} paths=${paths} />
     </div>`; })}
-    ${all.length > 5 && html`<button class="side-more" aria-expanded=${!!open} onClick=${() => app.setSettings({ recentsOpen: !open })}>
-      <${Icon} n=${open ? 'chevD' : 'chevR'} size=${12} />${open ? 'Show less' : `Show ${all.length - 5} more`}</button>`}
+    ${all.length > RECENT_TOP && html`<button class="side-more" aria-expanded=${!!open} onClick=${() => app.setSettings({ recentsOpen: !open })}>
+      <${Icon} n=${open ? 'chevD' : 'chevR'} size=${12} />${open ? 'Show less' : `Show ${all.length - RECENT_TOP} more`}</button>`}
   </section>`;
 }
 
@@ -115,13 +123,19 @@ function Labels() {
 export function Sidebar() {
   useEmit(app, app.pane);
   const pane = app.pane;
-  const nav = (id, label, icon, run, on) => html`<button class=${cls('nav-item', on && 'on')} onClick=${run}><${Icon} n=${icon} size=${16} />${label}</button>`;
+  const [binDrop, setBinDrop] = useState(false);
+  const nav = (id, label, icon, run, on, more = {}) => html`<button class=${cls('nav-item', on && 'on', more.over && 'drop-on')} onClick=${run} ...${more.on}><${Icon} n=${icon} size=${16} />${label}</button>`;
   return html`<aside class="side" aria-label="Sidebar">
     <nav class="side-nav">
       ${nav('home', 'This PC', 'home', () => pane.showHome(), pane.view === 'home')}
       ${nav('overview', 'Overview', 'layers', () => pane.showView('overview'), pane.view === 'overview')}
       ${nav('usage', 'Storage', 'pie', () => pane.showView('usage', true, pane.view === 'browse' ? pane.path : null), pane.view === 'usage')}
       ${nav('cleanup', 'Cleanup', 'sparkles', () => pane.showView('cleanup'), pane.view === 'cleanup')}
+      ${nav('bin', app.ops.trashName, 'trash', () => pane.showView('bin'), pane.view === 'bin', { over: binDrop, on: {
+        onDragOver: (e) => { if (app.drag) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setBinDrop(true); } },
+        onDragLeave: () => setBinDrop(false),
+        onDrop: (e) => { setBinDrop(false); if (app.drag) { e.preventDefault(); const { paths } = app.drag; app.drag = null; app.ops.remove(paths); } },
+      } })}
     </nav>
     <div class="side-scroll" role="tree">
       <${Pinned} />
@@ -129,8 +143,8 @@ export function Sidebar() {
       <section class="side-sec">
         <h4>This PC</h4>
         ${app.home && html`<${Node} path=${app.home} name=${baseName(app.home) || 'Home'} root icon=${html`<${Icon} n="home" size=${17} class="tn-ico" />`} />`}
-        ${app.drives.map((d) => html`<${Node} key=${d.mount} path=${d.mount} name=${d.name && d.name !== d.mount ? `${d.name} (${d.mount.replace(/[\\/]+$/, '') || d.mount})` : d.mount} root drive=${d}
-          icon=${html`<${Icon} n="drive" size=${17} class="tn-ico" />`} />`)}
+        ${app.drives.map((d) => html`<${Node} key=${d.mount} path=${d.mount} name=${driveName(d)} root drive=${d}
+          icon=${html`<${Icon} n=${d.removable ? 'usb' : 'drive'} size=${17} class="tn-ico" />`} />`)}
       </section>
       <${Labels} />
     </div>

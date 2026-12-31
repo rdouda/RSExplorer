@@ -139,7 +139,7 @@ export function FileView({ pane }) {
   const host = useRef(null);
   const upload = useRef(null);
   const press = useRef({ pending: null });
-  const [box, setBox] = useState({ w: 800, h: 500 });
+  const [box, setBox] = useState({ w: 800, h: 500, real: false });
   const [top, setTop] = useState(0);
   const [lasso, setLasso] = useState(null);
   const [drop, setDrop] = useState(null);
@@ -153,14 +153,14 @@ export function FileView({ pane }) {
   /* measure */
   useLayoutEffect(() => {
     const el = host.current; if (!el) return;
-    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
-    ro.observe(el); setBox({ w: el.clientWidth, h: el.clientHeight });
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight, real: true }));
+    ro.observe(el); setBox({ w: el.clientWidth, h: el.clientHeight, real: true });
     return () => ro.disconnect();
   }, []);
 
   const layout = useMemo(() => buildLayout(pane, mode, box.w, rowH, iconSize),
-    [pane.itemsRev, mode, box.w, rowH, iconSize, pane.groups ? pane.groupBy : '']);
-  useEffect(() => { pane.cols = layout.cols || 1; }, [layout.cols]);
+    [pane, pane.itemsRev, mode, box.w, rowH, iconSize, pane.groups ? pane.groupBy : '']);
+  useEffect(() => { pane.cols = layout.cols || 1; }, [pane, layout.cols]);
 
   /* columns for list modes, dropping the least useful ones when the pane is narrow */
   const cols = useMemo(() => {
@@ -179,7 +179,8 @@ export function FileView({ pane }) {
 
   /* scroll */
   const onScroll = (ev) => { const t = ev.currentTarget.scrollTop; pane.scrollTop = t; setTop(t); };
-  useEffect(() => { const el = host.current; if (el) { el.scrollTop = pane.scrollTop || 0; setTop(el.scrollTop); } }, [pane.path, pane.view]);
+  // Before the next paint, so another tab never shows its top first.
+  useLayoutEffect(() => { const el = host.current; if (el) { el.scrollTop = pane.scrollTop || 0; setTop(el.scrollTop); } }, [pane, pane.path, pane.view, box.real]);
   useEffect(() => {
     const p = pane.scrollTo; if (!p) return;
     const el = host.current, at = layout.pos.get(p); if (!el || !at) return;

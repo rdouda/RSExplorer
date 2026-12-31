@@ -123,6 +123,9 @@ export function splitExt(name) {
   return i > 0 ? [name.slice(0, i), name.slice(i)] : [name, ''];
 }
 
+export const driveLetter = (d) => d.mount.replace(/[\\/]+$/, '') || d.mount;
+export const driveName = (d) => `${d.name && d.name !== d.mount ? d.name : d.removable ? 'USB drive' : 'Local disk'} (${driveLetter(d)})`;
+
 /** Which drive/root does a path live on? Used to pick move vs. copy for drag and drop. */
 export function volumeOf(p) {
   const m = /^[a-zA-Z]:/.exec(p);

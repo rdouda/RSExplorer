@@ -4,9 +4,9 @@ import { get, post } from '../lib/api.js';
 import { native } from '../lib/native.js';
 import { useEmit } from '../lib/store.js';
 import { previewKind, EntryIcon, Icon } from '../lib/icons.js';
-import { cls, parentPath, plural, stored } from '../lib/util.js';
+import { baseName, cls, collator, parentPath, plural, samePath, stored } from '../lib/util.js';
 import { clearPreviews } from './preview.js';
-import { DialogFrame } from './overlays.js';
+import { DialogFrame, useTabsClose } from './overlays.js';
 
 const MAX = 4 * 1024 * 1024;
 export const canEdit = (e) => !!e && !e.isDir && !e.temp && e.size <= MAX && ['text', 'markdown', 'json', 'csv'].includes(previewKind(e));
@@ -17,11 +17,16 @@ function lineEnds(s) {
   return { eol: all ? (crlf * 2 >= all ? '\r\n' : '\n') : '\r\n', mixed: crlf > 0 && crlf < all || /\r(?!\n)/.test(s) };
 }
 
+let turn = 0;
 export async function openEditor(e) {
-  if (app.editor && !(await closeEditor())) return;
+  const old = app.editor, mine = ++turn;
+  if (old && samePath(old.e.path, e.path)) return;
   try {
     const d = await get('/api/file/text', { path: e.path, max: MAX });
+    if (mine !== turn) return;     // another file was picked meanwhile
     if (!d.editable) return app.toast(d.why, { kind: 'error', action: { label: 'Open in default program', run: () => app.ops.open(e, { outside: true }) } });
+    // The old file stays until the new one is here, so the window does not blink.
+    if (app.editor && !(await settle(app.editor))) return;
     app.closeQuickLook();
     const text = d.content.replace(/\r\n?/g, '\n');
     app.editor = { e, text, saved: text, encoding: d.encoding, version: d.version, ...lineEnds(d.content), dirty: false, busy: false };
@@ -70,21 +75,59 @@ function Unsaved({ name, close }) {
 }
 
 let asking = null;
-/** Resolves with false when the user wants to go on editing. */
-export function closeEditor() {
-  const ed = app.editor;
-  if (!ed) return Promise.resolve(true);
+/** Asks about changes that are not saved. Resolves with false when the user wants to go on editing. */
+function settle(ed) {
   asking ||= (async () => {
-    if (ed.dirty) {
-      const a = await app.custom((close) => html`<${Unsaved} name=${ed.e.name} close=${close} />`, { width: 440 });
-      if (!a || (a === 'save' && !(await save(ed)))) return false;
-    }
+    if (!ed.dirty) return true;
+    const a = await app.custom((close) => html`<${Unsaved} name=${ed.e.name} close=${close} />`, { width: 440 });
+    if (!a || (a === 'save' && (!(await save(ed)) || ed.dirty))) return false;
     setDirty(ed, false);
-    app.editor = null;
-    app.emit();
     return true;
   })().finally(() => { asking = null; });
   return asking;
+}
+
+/** Resolves with false when the user wants to go on editing. */
+export async function closeEditor() {
+  const ed = app.editor;
+  if (!ed) return true;
+  if (!(await settle(ed))) return false;
+  turn++;
+  if (app.editor === ed) { app.editor = null; app.emit(); }
+  return true;
+}
+
+/** The folder of the open file: its text files one click away, and the folders around it. */
+function Files({ ed }) {
+  const home = parentPath(ed.e.path);
+  const [dir, setDir] = useState(home);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [q, setQ] = useState('');
+  const list = useRef(null);
+  useEffect(() => { setDir(home); }, [home]);
+  useEffect(() => {
+    let dead = false;
+    get('/api/browse', { path: dir }).then((d) => { if (!dead) { setData(d); setError(''); } }).catch((x) => { if (!dead) { setData(null); setError(x.message); } });
+    return () => { dead = true; };
+  }, [dir, ed.version]);
+  useEffect(() => { list.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }); }, [data, ed]);
+  const go = (path) => { setQ(''); setDir(path); };
+  const low = q.trim().toLowerCase();
+  const seen = (data?.entries || []).filter((x) => app.settings.showHidden || !x.hidden).sort((a, b) => collator.compare(a.name, b.name));
+  const match = (x) => !low || x.name.toLowerCase().includes(low);
+  const dirs = seen.filter((x) => x.isDir && match(x)), files = seen.filter((x) => canEdit(x) && match(x));
+  const other = seen.filter((x) => !x.isDir && !canEdit(x)).length;
+  return html`<nav class="ed-files" aria-label="Files">
+    <div class="ed-dir"><button class="tb" title="Up one level" aria-label="Up one level" disabled=${!parentPath(dir)} onClick=${() => go(parentPath(dir))}><${Icon} n="up" size=${14} /></button><b title=${dir} dir="auto">${baseName(dir) || dir}</b></div>
+    <input class="fld" value=${q} placeholder="Filter" aria-label="Filter these files" spellcheck="false" onInput=${(x) => setQ(x.currentTarget.value)} onKeyDown=${(x) => { if (x.key === 'Enter' && files[0]) openEditor(files[0]); }} />
+    <div class="ed-list" ref=${list}>
+      ${error && html`<p class="side-hint">${error}</p>`}
+      ${dirs.map((x) => html`<button key=${x.path} class="tn-row" title=${x.path} onClick=${() => go(x.path)}><${EntryIcon} e=${x} size=${16} /><span class="tn-name" dir="auto">${x.name}</span></button>`)}
+      ${files.map((x) => { const on = samePath(x.path, ed.e.path); return html`<button key=${x.path} class=${cls('tn-row', on && 'on')} aria-current=${on ? 'true' : undefined} title=${x.path} onClick=${() => openEditor(x)}><${EntryIcon} e=${x} size=${16} /><span class="tn-name" dir="auto">${x.name}${on && ed.dirty ? ' •' : ''}</span></button>`; })}
+      ${data && !files.length && html`<p class="side-hint">${low ? 'Nothing matches' : 'No text files in this folder'}</p>`}
+      ${data && !low && other > 0 && html`<p class="side-hint">${plural(other, 'other file')} can’t be edited as text</p>`}
+    </div></nav>`;
 }
 
 export function Editor() {
@@ -92,7 +135,9 @@ export function Editor() {
   const ed = app.editor;
   const box = useRef(null);
   const [wrap, setWrap] = useState(stored.get('fx:wrap', true));
+  const [side, setSide] = useState(stored.get('fx:edfiles', true));
   const [pos, setPos] = useState([1, 1]);
+  useTabsClose(!!ed, closeEditor);
   useEffect(() => { if (!ed) return; const t = box.current; t.value = ed.text; t.focus(); t.setSelectionRange(0, 0); t.scrollTop = 0; setPos([1, 1]); }, [ed]);
   useEffect(() => {
     if (!ed) return;
@@ -111,13 +156,13 @@ export function Editor() {
   const where = () => { const t = box.current; if (!t) return; const s = t.value.slice(0, t.selectionStart); const nl = s.lastIndexOf('\n'); setPos([s.split('\n').length, s.length - nl]); };
   const input = (ev) => { ed.text = ev.currentTarget.value; setDirty(ed, ed.text !== ed.saved); where(); };
   const lines = ed.eol === '\r\n' ? 'Windows line endings' : 'Unix line endings';
-  return html`<div class="ql-scrim ed-scrim"><div class="ql ed" role="dialog" aria-label=${`Editing ${ed.e.name}`}>
-    <header class="ql-head"><${EntryIcon} e=${ed.e} size=${22} />
+  return html`<div class="ql-scrim ed-scrim" onMouseDown=${(ev) => { if (ev.target === ev.currentTarget) closeEditor(); }}><div class="ql ed" role="dialog" aria-label=${`Editing ${ed.e.name}`}>
+    <header class="ql-head"><button class=${cls('tb', side && 'on')} aria-pressed=${side} title="Files in this folder" aria-label="Files in this folder" onClick=${() => { stored.set('fx:edfiles', !side); setSide(!side); }}><${Icon} n="sidebar" /></button><${EntryIcon} e=${ed.e} size=${22} />
       <div class="ql-t"><b dir="auto">${ed.e.name}${ed.dirty ? ' •' : ''}</b><span>${parentPath(ed.e.path)}</span></div>
       <button class=${cls('tb', wrap && 'on')} aria-pressed=${wrap} title="Wrap long lines" onClick=${() => { stored.set('fx:wrap', !wrap); setWrap(!wrap); }}>Wrap</button>
       <button class="btn primary" title="Save (Ctrl+S)" disabled=${!ed.dirty || ed.busy} onClick=${() => save(ed)}>${ed.busy ? 'Saving…' : 'Save'}</button>
       <button class="tb" title="Close (Esc)" aria-label="Close" onClick=${closeEditor}><${Icon} n="close" /></button></header>
-    <textarea ref=${box} class=${cls('ed-text', !wrap && 'nowrap')} aria-label="Text" spellcheck="false" wrap=${wrap ? 'soft' : 'off'} onInput=${input} onKeyUp=${where} onClick=${where}></textarea>
+    <div class="ed-main">${side && html`<${Files} ed=${ed} />`}<textarea ref=${box} class=${cls('ed-text', !wrap && 'nowrap')} aria-label="Text" spellcheck="false" wrap=${wrap ? 'soft' : 'off'} onInput=${input} onKeyUp=${where} onClick=${where}></textarea></div>
     <footer class="ql-foot ed-foot"><span role="status">${ed.dirty ? 'Not saved' : 'Saved'}</span><span>Line ${pos[0]}, column ${pos[1]}</span><span>${plural(ed.text.split('\n').length, 'line')}</span><span>${ed.encoding}</span>
       <span>${ed.mixed ? `Mixed line endings, saved as ${lines}` : lines}</span></footer>
   </div></div>`;

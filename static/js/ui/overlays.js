@@ -77,7 +77,8 @@ export function ContextMenu() {
   }, [m]);
   useEffect(() => {
     if (!m) return;
-    const down = (e) => { if (!ref.current?.contains(e.target)) app.closeMenu(); };
+    // The button that opened it closes it by itself, with its click.
+    const down = (e) => { if (!ref.current?.contains(e.target) && !m.anchor?.contains(e.target)) app.closeMenu(); };
     const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); app.closeMenu(); } };
     const close = () => app.closeMenu();
     window.addEventListener('mousedown', down, true);
@@ -90,6 +91,16 @@ export function ContextMenu() {
   const onRun = (it) => { app.closeMenu(); if (it.onClick) setTimeout(() => it.onClick(), 0); };
   return html`<div class="menu-host" ref=${ref} style=${{ left: `${pos.x}px`, top: `${pos.y}px`, maxHeight: m.maxHeight ? `${m.maxHeight}px` : 'calc(100vh - 16px)' }}>
     <${MenuList} items=${m.items} onRun=${onRun} /></div>`;
+}
+
+/** The tabs stay in reach above a large window like the editor. Pressing one leaves that window. */
+export function useTabsClose(on, close) {
+  useEffect(() => {
+    if (!on) return;
+    const down = (e) => { if (e.target.closest?.('.tabs')) close(); };
+    window.addEventListener('mousedown', down, true);
+    return () => window.removeEventListener('mousedown', down, true);
+  }, [on]);
 }
 
 /* ------------------------------------- toasts ------------------------------------- */

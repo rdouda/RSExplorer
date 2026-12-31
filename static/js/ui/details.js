@@ -105,6 +105,7 @@ function FolderSummary({ pane }) {
     if (pane.view === 'browse') get('/api/analyze/size', { path: pane.path }).then((r) => !dead && setSz(r)).catch(() => {});
     return () => { dead = true; };
   }, [pane.path]);
+  if (pane.loading && !d) return html`<div class="dt-empty"></div>`;
   if (pane.view !== 'browse' || !d) {
     return html`<div class="dt-empty"><${Icon} n="panelR" size=${26} /><p>${pane.view === 'home' ? 'Pick a drive or folder to start.' : 'Select a file to see its details here.'}</p></div>`;
   }

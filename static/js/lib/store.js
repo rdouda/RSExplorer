@@ -15,7 +15,10 @@ export class Emitter {
 /** Re-render the calling component whenever any of the emitters change. */
 export function useEmit(...emitters) {
   const [, set] = useState(0);
+  const seen = emitters.map((e) => e?.rev);
   useEffect(() => {
+    // Something may have changed after drawing and before this runs.
+    if (emitters.some((e, i) => e && e.rev !== seen[i])) set((n) => n + 1);
     const offs = emitters.filter(Boolean).map((e) => e.subscribe(() => set((n) => n + 1)));
     return () => offs.forEach((o) => o());
     // eslint-disable-next-line react-hooks/exhaustive-deps

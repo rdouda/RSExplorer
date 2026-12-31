@@ -3,7 +3,7 @@ import { app } from '../state/app.js';
 import { useEmit } from '../lib/store.js';
 import { get } from '../lib/api.js';
 import { Icon, FolderIcon, EntryIcon } from '../lib/icons.js';
-import { baseName, cls, fmtBytes, parentPath, relTime } from '../lib/util.js';
+import { baseName, cls, driveName, fmtBytes, parentPath, relTime } from '../lib/util.js';
 import { folderNodeMenu } from '../state/commands.js';
 
 export function fileMenu(ev, e) {
@@ -23,12 +23,15 @@ export function FileRows({ items, value }) {
     <span class="tb go" role="button" title="Show in folder" onClick=${(ev) => { ev.stopPropagation(); app.go(parentPath(e.path), { select: e.path }); }}><${Icon} n="folder" size=${14} /></span></button>`)}</div>`;
 }
 
+// What the page showed last, so a new one starts with it instead of filling up bit by bit.
+let last = { opened: [], changed: [] };
+
 export function HomeView({ pane }) {
   useEmit(app);
-  const [opened, setOpened] = useState([]);
-  const [changed, setChanged] = useState([]);
+  const [opened, setOpened] = useState(last.opened);
+  const [changed, setChanged] = useState(last.changed);
   const files = app.index?.files || 0;
-  useEffect(() => { get('/api/recent').then((r) => { setOpened(r.entries.slice(0, 8)); setChanged(r.new); }).catch(() => {}); }, [pane.rev, app.quickLook === null, files > 0, app.index?.phase]);
+  useEffect(() => { get('/api/recent').then((r) => { last = { opened: r.entries.slice(0, 8), changed: r.new }; setOpened(last.opened); setChanged(last.changed); }).catch(() => {}); }, [pane.rev, app.quickLook === null, files > 0, app.index?.phase]);
   const score = (r) => r.c * 0.5 ** ((Date.now() - r.t) / (14 * 864e5));
   const frequent = [...(app.settings.recents || [])].filter((r) => parentPath(r.p)).sort((a, b) => score(b) - score(a)).slice(0, 8);
   return html`<div class="page home">
@@ -38,8 +41,8 @@ export function HomeView({ pane }) {
       const used = d.total - d.free, pct = Math.round((used / d.total) * 100), m = d.mount.replace(/[\\/]+$/, '') || d.mount;
       return html`<button class="drive" key=${d.mount} onClick=${() => app.go(d.mount)} onAuxClick=${(e) => e.button === 1 && app.newTab(d.mount, { activate: false })}
         onContextMenu=${(e) => { e.preventDefault(); app.showMenu(e.clientX, e.clientY, folderNodeMenu(d.mount, d.name || m, { root: true })); }}>
-        <${Icon} n="drive" size=${26} class="drive-i" />
-        <div class="drive-b"><b>${d.name && d.name !== d.mount ? `${d.name} (${m})` : `Local disk (${m})`}</b>
+        <${Icon} n=${d.removable ? 'usb' : 'drive'} size=${26} class="drive-i" />
+        <div class="drive-b"><b>${driveName(d)}</b>
           <div class=${cls('bar', pct > 90 && 'full')}><i style=${{ width: `${pct}%` }}></i></div>
           <small>${fmtBytes(d.free)} free of ${fmtBytes(d.total)}</small></div></button>`;
     })}</div></section>

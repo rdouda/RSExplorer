@@ -51,7 +51,7 @@
 .arc-row { display: flex; align-items: center; gap: 9px; padding: 4px 14px; font-size: 12.5px; } .arc-row:hover { background: var(--hover); } .arc-row em { font-style: normal; color: var(--muted); margin-left: auto; padding-left: 12px; }
 
 /* ----------------------------------- quick look ---------------------------------- */
-.ql-scrim { position: fixed; inset: var(--tb) 0 0; z-index: 1050; background: rgb(8 12 22 / .55); backdrop-filter: blur(6px); display: grid; place-items: center; padding: 14px; animation: fade .12s; }
+.ql-scrim { position: fixed; inset: var(--tb) 0 0; z-index: 1050; background: rgb(8 12 22 / .55); backdrop-filter: blur(6px); display: grid; place-items: center; padding: clamp(14px, 4vh, 40px) clamp(18px, 6vw, 110px); animation: fade .12s; }
 .ql { width: min(1400px, 100%); height: 100%; background: var(--raised); border-radius: 14px; border: 1px solid var(--line); box-shadow: var(--shadow-pop); display: flex; flex-direction: column; overflow: hidden; outline: 0; animation: pop .14s ease-out; }
 .ql-head { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); } .ql-head .tb { text-decoration: none; }
 .ql-t { flex: 1; min-width: 0; display: grid; } .ql-t b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ql-t span { color: var(--muted); font-size: 12px; } .ql-pos { color: var(--muted); font-size: 12px; margin-right: 4px; }
@@ -168,3 +168,11 @@
 .ed-scrim { z-index: 1060; }
 .ed-text { flex: 1; min-height: 0; width: 100%; resize: none; border: 0; outline: none; padding: 14px 18px; background: var(--raised); color: var(--text); font: 13px/1.6 var(--mono); tab-size: 4; } .ed-text.nowrap { white-space: pre; overflow: auto; }
 .ed-foot { justify-content: flex-start; padding: 7px 16px; }
+.ed-main { flex: 1; min-height: 0; display: flex; } .ed-main .ed-text { flex: 1; min-width: 0; height: 100%; }
+.ed-files { width: 232px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface); } .ed-files .fld { width: auto; height: 28px; flex: none; margin: 0 8px 6px; }
+.ed-dir { display: flex; align-items: center; gap: 4px; padding: 6px 8px; } .ed-dir b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed-list { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 8px; } .ed-list .tn-row { width: 100%; padding-left: 8px; } .ed-list .side-hint { margin: 8px; }
+
+/* ------------------------------------ recycle bin ------------------------------ */
+.bin-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 0; position: sticky; top: -22px; z-index: 3; background: var(--raised); } .bin-bar .fld { width: 230px; height: 28px; margin-left: 8px; }
+.bin .cl-file.picked { background: var(--accent-soft); } .bin .cl-file input { accent-color: var(--accent); } .bin .cl-file em.n { min-width: 72px; text-align: right; } .bin-more { margin-top: 12px; }

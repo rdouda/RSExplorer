@@ -3,6 +3,7 @@ import { get } from '../lib/api.js';
 import { app } from './app.js';
 import { inApp, native } from '../lib/native.js';
 import { baseName, parentPath, samePath } from '../lib/util.js';
+import { STYLES } from '../lib/themes.js';
 import { LABELS, isArchive, labelName, previewKind } from '../lib/icons.js';
 import { canEdit, openEditor } from '../ui/editor.js';
 import { BulkRenameDialog, PropertiesDialog, SettingsDialog, ShortcutsDialog, ZipNameDialog } from '../ui/dialogs.js';
@@ -33,6 +34,7 @@ export const COMMANDS = [
   { id: 'overview', title: 'Open Overview', icon: 'layers', run: () => P().showView('overview') },
   { id: 'storage', title: 'Open Storage analyzer', icon: 'pie', run: () => P().showView('usage', true, P().view === 'browse' ? P().path : null) },
   { id: 'cleanup', title: 'Open Cleanup (duplicates, empty folders)', icon: 'sparkles', run: () => P().showView('cleanup') },
+  { id: 'bin', title: 'Open Recycle Bin', icon: 'trash', run: () => P().showView('bin') },
 
   // tabs and panes
   { id: 'newTab', title: 'New tab', icon: 'plus', keys: ['Ctrl+T', 'Alt+T'], run: () => app.newTab(P().view === 'browse' ? P().path : null) },
@@ -41,12 +43,13 @@ export const COMMANDS = [
   { id: 'nextTab', title: 'Next tab', keys: ['Ctrl+Tab', 'Alt+PageDown'], run: () => app.cycleTab(1) },
   { id: 'prevTab', title: 'Previous tab', keys: ['Ctrl+Shift+Tab', 'Alt+PageUp'], run: () => app.cycleTab(-1) },
   { id: 'split', title: 'Toggle split view', icon: 'split', keys: ['Ctrl+\\'], run: () => app.toggleSplit() },
-  { id: 'switchPane', title: 'Switch pane', icon: 'swap', keys: ['F6'], enabled: () => !!app.paneB, run: () => app.focusSide(app.side === 'a' ? 'b' : 'a') },
-  { id: 'copyOther', title: 'Copy to the other pane', icon: 'copy', keys: ['Shift+F5'], enabled: () => !!app.otherPane && hasSel() && app.otherPane.view === 'browse',
+  { id: 'switchPane', title: 'Switch side', icon: 'swap', keys: ['F6'], enabled: () => !!app.paneB, run: () => app.focusSide(app.side === 'a' ? 'b' : 'a') },
+  { id: 'copyOther', title: 'Copy to the other side', icon: 'copy', keys: ['Shift+F5'], enabled: () => !!app.otherPane && hasSel() && app.otherPane.view === 'browse',
     run: () => app.ops.transfer(P().selectedPaths(), app.otherPane.path, { move: false }) },
-  { id: 'moveOther', title: 'Move to the other pane', icon: 'cut', keys: ['Shift+F6'], enabled: () => !!app.otherPane && hasSel() && app.otherPane.view === 'browse',
+  { id: 'moveOther', title: 'Move to the other side', icon: 'cut', keys: ['Shift+F6'], enabled: () => !!app.otherPane && hasSel() && app.otherPane.view === 'browse',
     run: () => app.ops.transfer(P().selectedPaths(), app.otherPane.path, { move: true }) },
-  { id: 'openOther', title: 'Open folder in the other pane', icon: 'split', enabled: () => !!app.otherPane && inFolder(), run: () => app.otherPane.open(P().path) },
+  { id: 'openOther', title: 'Open folder on the other side', icon: 'split', enabled: inFolder, run: () => app.openOther(P().path) },
+  { id: 'moveTab', title: 'Move tab to the other side', icon: 'swap', keys: ['Ctrl+Alt+ArrowRight', 'Ctrl+Alt+ArrowLeft'], run: () => app.splitWith(app.tab.id, app.paneB ? app.otherSide : 'b') },
 
   // opening
   { id: 'open', title: 'Open', icon: 'external', keys: ['Enter'], enabled: hasSel, run: () => { const t = targets(); if (t.length === 1) app.ops.open(t[0]); else t.filter((e) => e.isDir).forEach((e) => app.newTab(e.path, { activate: false })); } },
@@ -96,11 +99,10 @@ export const COMMANDS = [
   { id: 'viewDetails', title: 'View as details', icon: 'rows', keys: ['Ctrl+Shift+1'], run: () => P().setView('details') },
   { id: 'viewCompact', title: 'View as compact list', icon: 'list', keys: ['Ctrl+Shift+2'], run: () => P().setView('compact') },
   { id: 'viewGrid', title: 'View as icons', icon: 'grid', keys: ['Ctrl+Shift+3'], run: () => P().setView('grid') },
-  { id: 'themeLight', title: 'Theme: light', icon: 'sun', run: () => app.setSettings({ theme: 'light' }) },
-  { id: 'themeDark', title: 'Theme: dark', icon: 'moon', run: () => app.setSettings({ theme: 'dark' }) },
+  ...Object.entries(STYLES).flatMap(([mode, list]) => list.map(([id, name]) => ({ id: `theme-${id}`, title: `Theme: ${name.toLowerCase()}`, icon: mode === 'dark' ? 'moon' : 'sun', run: () => app.setSettings({ theme: mode, [`${mode}Style`]: id }) }))),
   { id: 'themeSystem', title: 'Theme: follow system', icon: 'sun', run: () => app.setSettings({ theme: 'system' }) },
   { id: 'quit', title: 'Quit RSExplorer', icon: 'close', enabled: () => inApp, run: () => app.saveSettings().then(() => native('quit')) },
-  { id: 'settings', title: 'Settings', icon: 'sliders', keys: ['Ctrl+,'], run: () => app.custom((close) => SettingsDialog({ close }), { width: 560 }) },
+  { id: 'settings', title: 'Settings', icon: 'sliders', keys: ['Ctrl+,'], run: () => app.custom((close) => SettingsDialog({ close }), { width: 680 }) },
   { id: 'shortcuts', title: 'Keyboard shortcuts', icon: 'keyboard', keys: ['?', 'F1'], run: () => app.custom((close) => ShortcutsDialog({ close }), { width: 640 }) },
 ];
 
@@ -221,8 +223,9 @@ export function entryMenu(entries) {
   if (single && !single.isDir) items.push(item('quickLook', { label: 'Quick look' }));
   if (entries.some(playable)) items.push({ label: 'Play next', icon: 'next', onClick: () => media.playNext(entries) }, { label: 'Add to queue', icon: 'list', onClick: () => media.addToQueue(entries) });
   if (single?.isDir) items.push({ label: 'Play folder', icon: 'play', onClick: () => playFolder(single.path) });
-  if (app.otherPane && entries.length) items.push(item('openOther', { label: 'Open in other pane', disabled: !single?.isDir, onClick: () => app.otherPane.open(single.path) }));
+  if (single?.isDir) items.push(item('openOther', { label: app.paneB ? 'Open on the other side' : 'Open in split view', disabled: false, onClick: () => app.openOther(single.path) }));
   items.push(SEP, item('cut'), item('copy'), ...(single?.isDir ? [item('paste', { disabled: false, onClick: () => app.ops.pasteInto(single.path), label: 'Paste into folder' })] : []));
+  if (app.otherPane?.view === 'browse') items.push(item('copyOther', { label: 'Copy to the other side' }), item('moveOther', { label: 'Move to the other side' }));
   items.push(item('copyPath'), SEP);
   items.push(item('rename'));
   if (entries.length > 1) items.push(item('bulkRename'));
@@ -273,7 +276,7 @@ export function folderNodeMenu(path, name, { pinned = false, root = false } = {}
   return [
     { label: 'Open', icon: 'folder', onClick: () => app.go(path) },
     { label: 'Open in new tab', icon: 'plus', onClick: () => app.newTab(path, { activate: false }) },
-    ...(app.paneB ? [{ label: 'Open in other pane', icon: 'split', onClick: () => app.otherPane.open(path) }] : []),
+    { label: app.paneB ? 'Open on the other side' : 'Open in split view', icon: 'split', onClick: () => app.openOther(path) },
     SEP,
     pinned ? { label: 'Unpin from sidebar', icon: 'pin', onClick: () => app.unpin(path) } : { label: 'Pin to sidebar', icon: 'pin', onClick: () => app.pin(path, name) },
     { label: 'Storage breakdown', icon: 'pie', onClick: () => app.pane.showView('usage', true, path) },

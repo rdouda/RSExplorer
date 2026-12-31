@@ -104,6 +104,9 @@ mod win {
         }
     }
 
+    /// One bit per drive letter in use. Asks no disk, so it can be read all the time.
+    pub fn drive_letters() -> u32 { unsafe { GetLogicalDrives() } }
+
     pub fn fixed_drives() -> Vec<Drive> {
         let mask = unsafe { GetLogicalDrives() };
         let mut out = Vec::new();
@@ -463,6 +466,7 @@ mod other {
     pub fn replace_file(old: &Path, new: &Path) -> io::Result<()> { std::fs::rename(new, old) }
     pub fn lowest_priority() {}
     pub fn background(_: bool) {}
+    pub fn drive_letters() -> u32 { 0 }
     pub fn fixed_drives() -> Vec<Drive> { vec![Drive { mount: "/".into(), total: 1, free: 0, external: true, spinning: false }] }
     pub fn attr_flags(_: &Metadata) -> u8 { 0 }
     pub fn is_dir_attr(_: &Metadata) -> bool { false }

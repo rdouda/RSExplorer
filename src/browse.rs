@@ -48,6 +48,9 @@ fn list_dir(p: &Path) -> std::io::Result<(PathBuf, fs::ReadDir)> {
 // Places
 // ---------------------------------------------------------------------------
 
+/// Changes when a drive is plugged in or pulled out. The window then asks for `places` again.
+pub async fn drive_letters() -> Json<Value> { Json(json!({ "letters": crate::sys::drive_letters() })) }
+
 pub async fn places() -> ApiResult<Json<Value>> {
     blocking(|| {
         let disks = sysinfo::Disks::new_with_refreshed_list();

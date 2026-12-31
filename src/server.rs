@@ -1,6 +1,6 @@
 //! The local web server: embedded UI, request guard and routes.
 
-use crate::{analyze, app, browse, cleanup, common::*, files, indexer, ops, search, update};
+use crate::{analyze, app, browse, cleanup, common::*, files, indexer, ops, recycle, search, update};
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{header, HeaderMap, Method, StatusCode, Uri},
@@ -93,6 +93,7 @@ pub fn router(state: St, port: u16) -> Router {
     // JSON endpoints are gzip-compressed (large folder listings shrink ~10x).
     let json_api = Router::new()
         .route("/places", get(browse::places))
+        .route("/drives/letters", get(browse::drive_letters))
         .route("/browse", get(browse::browse))
         .route("/watch", get(browse::watch))
         .route("/complete", get(browse::complete))
@@ -126,6 +127,10 @@ pub fn router(state: St, port: u16) -> Router {
         .route("/fs/move", post(ops::move_items))
         .route("/fs/delete", post(ops::delete_items))
         .route("/fs/restore", post(ops::restore))
+        .route("/bin", get(recycle::list))
+        .route("/bin/restore", post(recycle::restore))
+        .route("/bin/purge", post(recycle::purge))
+        .route("/bin/empty", post(recycle::empty))
         .route("/fs/zip", post(ops::zip_items))
         .route("/fs/extract", post(ops::extract))
         .route("/jobs", get(ops::jobs_list))

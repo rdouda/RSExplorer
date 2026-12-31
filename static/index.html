@@ -11,7 +11,8 @@
 /* Apply the saved look before first paint so there is no flash. */
 try {
   var s = JSON.parse(localStorage.getItem('fx:look') || '{}'), d = document.documentElement;
-  if (s.theme && s.theme !== 'system') d.dataset.theme = s.theme;
+  var m = s.theme === 'dark' || (s.theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  d.dataset.theme = m; d.dataset.style = s[m + 'Style'] || m;
   if (s.accent) d.dataset.accent = s.accent;
   if (s.density) d.dataset.density = s.density;
 } catch (e) {}

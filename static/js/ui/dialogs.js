@@ -5,6 +5,7 @@ import { get, post } from '../lib/api.js';
 import { Icon, EntryIcon, FolderIcon, FileIcon, typeName, LABELS } from '../lib/icons.js';
 import { baseName, cls, copyText, fmtBytes, fmtDateLong, parentPath, plural, splitExt, relTime } from '../lib/util.js';
 import { COMMANDS, prettyKey } from '../state/commands.js';
+import { STYLES } from '../lib/themes.js';
 import { DialogFrame } from './overlays.js';
 
 /* ----------------------------------- zip name ----------------------------------- */
@@ -190,8 +191,15 @@ function Switch({ on, onChange, label, desc }) {
     <input type="checkbox" role="switch" class="sw" checked=${on} onChange=${(e) => onChange(e.currentTarget.checked)} /></label>`;
 }
 
-const ACCENTS = [['cobalt', 'Cobalt'], ['teal', 'Teal'], ['violet', 'Violet'], ['rose', 'Rose'], ['amber', 'Amber'], ['green', 'Green'], ['graphite', 'Graphite']];
-const ACCENT_SW = { cobalt: 'oklch(.55 .19 262)', teal: 'oklch(.55 .12 192)', violet: 'oklch(.55 .18 300)', rose: 'oklch(.58 .2 8)', amber: 'oklch(.62 .15 62)', green: 'oklch(.55 .14 150)', graphite: 'oklch(.45 .02 260)' };
+const ACCENTS = [['cobalt', 'Cobalt'], ['indigo', 'Indigo'], ['violet', 'Violet'], ['pink', 'Pink'], ['rose', 'Rose'], ['red', 'Red'], ['orange', 'Orange'], ['amber', 'Amber'], ['lime', 'Lime'], ['green', 'Green'], ['teal', 'Teal'], ['sky', 'Sky'], ['graphite', 'Graphite']];
+
+/** The looks of one mode, each drawn in its own colours. Picking one also switches to its mode. */
+function Styles({ mode, title }) {
+  const s = app.settings, key = `${mode}Style`;
+  return html`<h3>${title}</h3><div class="looks">${STYLES[mode].map(([id, name]) => html`<button key=${id} class=${cls('look', s[key] === id && 'on')} aria-pressed=${s[key] === id}
+    onClick=${() => app.setSettings({ [key]: id, ...(s.theme !== 'system' && s.theme !== mode ? { theme: mode } : {}) })}>
+    <span class="look-pic" data-theme=${mode} data-style=${id}><i></i><b><u></u><u></u><u></u></b></span>${name}</button>`)}</div>`;
+}
 
 function Updates() {
   const u = app.update;
@@ -220,8 +228,10 @@ function Settings({ close }) {
         ${tab === 'look' && html`
           <h3>Theme</h3>
           <div class="seg-ctl wide">${[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([k, l]) => html`<button class=${cls(s.theme === k && 'on')} onClick=${() => app.setSettings({ theme: k })}>${l}</button>`)}</div>
+          <${Styles} mode="light" title="Light look" />
+          <${Styles} mode="dark" title="Dark look" />
           <h3>Accent colour</h3>
-          <div class="accents">${ACCENTS.map(([k, l]) => html`<button class=${cls('acc', s.accent === k && 'on')} title=${l} aria-label=${l} aria-pressed=${s.accent === k} style=${{ '--sw': ACCENT_SW[k] }} onClick=${() => app.setSettings({ accent: k })}></button>`)}</div>
+          <div class="accents">${ACCENTS.map(([k, l]) => html`<button class=${cls('acc', s.accent === k && 'on')} title=${l} aria-label=${l} aria-pressed=${s.accent === k} data-accent=${k} onClick=${() => app.setSettings({ accent: k })}></button>`)}</div>
           <h3>Density</h3>
           <div class="seg-ctl wide">${[['comfortable', 'Comfortable'], ['compact', 'Compact']].map(([k, l]) => html`<button class=${cls(s.density === k && 'on')} onClick=${() => app.setSettings({ density: k })}>${l}</button>`)}</div>`}
         ${tab === 'files' && html`
@@ -265,7 +275,7 @@ const GROUPS = [
   ['Navigate', ['back', 'forward', 'up', 'refresh', 'address', 'filter', 'palette', 'search']],
   ['Select and open', ['selectAll', 'open', 'openOutside', 'edit', 'openTab', 'quickLook', 'winMenu', 'properties']],
   ['Edit', ['cut', 'copy', 'paste', 'copyPath', 'rename', 'delete', 'deletePerm', 'undo', 'redo', 'newFolder', 'newFile', 'pin']],
-  ['Tabs and panes', ['newTab', 'closeTab', 'reopenTab', 'nextTab', 'split', 'switchPane', 'copyOther', 'moveOther']],
+  ['Tabs and panes', ['newTab', 'closeTab', 'reopenTab', 'nextTab', 'split', 'moveTab', 'switchPane', 'copyOther', 'moveOther']],
   ['View', ['toggleHidden', 'toggleSidebar', 'toggleDetails', 'viewDetails', 'viewCompact', 'viewGrid', 'settings']],
 ];
 function Shortcuts({ close }) {

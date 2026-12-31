@@ -53,11 +53,15 @@ button to check at once.
 - Thumbnails for everything Windows has one for.
 - Archives open like folders: ZIP, 7z, RAR, TAR (also GZ, BZ2, XZ, ZST), CAB, LZH and ISO. Open a file
   straight from the archive, or extract one item or all of it. Archives with a password are not supported.
-- `Ctrl+E` edits a text file. Encoding and line endings are kept, and a file that another program changed
+- `Ctrl+E` edits a text file, with the other files of the folder beside it. Encoding and line endings are kept, and a file that another program changed
   in the meantime is not overwritten without asking.
 
 **Everyday work**
-- Tabs, two panes, breadcrumbs, folder tree, pinned and recent folders, colour labels and stars.
+- Tabs, breadcrumbs, folder tree, pinned and recent folders, colour labels and stars.
+- Split view with tabs on each side: drag tabs and files between them, or drop a tab on the left or right
+  edge to split the window. `F6` switches sides, `Ctrl+Alt+→` moves the tab over.
+- Recycle Bin in the sidebar: restore, delete for good, or empty it.
+- Six light and eight dark looks, thirteen accent colours.
 - More windows: start RSExplorer again or drag a tab out of the tab strip.
 - Copy and paste with every other program, drag files in and out, paste a screenshot as a file.
 - Undo and redo for rename, move, copy, create, delete and compress. Bulk rename with preview.
@@ -122,6 +126,7 @@ src/
   analyze.rs      storage map, overview, duplicates, search inside files
   cleanup.rs      clean-up suggestions
   archive.rs      looking into and unpacking archives (ZIP itself, the rest through Windows' libarchive)
+  recycle.rs      the Recycle Bin: list, restore, delete for good
   update.rs       updates from GitHub Releases
   browse.rs, files.rs, ops.rs   folders, file contents, copy/move/delete jobs
 static/           the UI: Preact, no build step
@@ -131,7 +136,7 @@ installer/        RSExplorer-Setup.exe
 ### Releasing
 
 1. Set the new version in `Cargo.toml` and `installer/Cargo.toml`, and describe it in `CHANGELOG.md`.
-2. Commit, then `git tag v1.0.5` and `git push origin main v1.0.5`.
+2. Commit, then `git tag v1.0.6` and `git push origin main v1.0.6`.
 
 GitHub tests, builds and publishes it (`.github/workflows/release.yml`).
 

@@ -1,11 +1,12 @@
 import { html, useEffect, useRef, useState } from '/vendor/preact.js';
 import { app } from '../state/app.js';
 import { useEmit } from '../lib/store.js';
-import { Icon, FolderIcon } from '../lib/icons.js';
+import { Icon } from '../lib/icons.js';
+import { TabStrip } from './tabs.js';
 import { get } from '../lib/api.js';
 import { inApp, native } from '../lib/native.js';
-import { baseName, clamp, cls, debounce, fmtBytes, pathSegments, plural, samePath, parentPath } from '../lib/util.js';
-import { byId, isEnabled, shortcutOf, runCommand } from '../state/commands.js';
+import { baseName, clamp, cls, debounce, driveName, fmtBytes, pathSegments, plural, samePath, parentPath } from '../lib/util.js';
+import { byId, isEnabled, shortcutOf } from '../state/commands.js';
 
 /* ------------------------------- small controls ------------------------------ */
 
@@ -18,41 +19,14 @@ export function CmdBtn({ id, label, text, on, class: c }) {
     disabled=${dis} onClick=${() => cmd.run()}><${Icon} n=${cmd.icon} />${text && html`<span>${text}</span>`}</button>`;
 }
 
-/* ------------------------------------ tabs ------------------------------------ */
+/* ----------------------------------- title bar --------------------------------- */
 
 function TabBar() {
   useEmit(app);
-  const [dropTab, setDropTab] = useState(null);
-  const tabMenu = (ev, t) => {
-    ev.preventDefault();
-    app.showMenu(ev.clientX, ev.clientY, [
-      { label: 'Duplicate tab', icon: 'copy', onClick: () => app.newTab(t.pane.view === 'browse' ? t.pane.path : null) },
-      ...(inApp && app.tabs.length > 1 ? [{ label: 'Move to new window', icon: 'external', onClick: () => { app.tabInNewWindow(t); app.closeTab(t.id); } }] : []),
-      { label: 'Close tab', icon: 'close', onClick: () => app.closeTab(t.id) },
-      { label: 'Close other tabs', onClick: () => app.tabs.filter((x) => x.id !== t.id).forEach((x) => app.closeTab(x.id)), disabled: app.tabs.length < 2 },
-    ]);
-  };
+  // Split, each side carries its own tabs and the title bar only says where you are.
   return html`<header class="tabbar">
     <div class="brand" title="RSExplorer"><img src="/icon.png" width="18" height="18" alt="" draggable=${false} /></div>
-    <div class="tabs" role="tablist">
-      ${app.tabs.map((t) => {
-        const p = t.pane;
-        const icon = p.view === 'browse' ? 'folder' : { home: 'home', search: 'search', overview: 'layers', usage: 'pie', cleanup: 'sparkles' }[p.view];
-        return html`<div key=${t.id} role="tab" aria-selected=${t.id === app.activeTab} class=${cls('tab', t.id === app.activeTab && 'on', dropTab === t.id && 'drop-on')}
-          title=${p.path || p.title} onClick=${() => app.selectTab(t.id)} onAuxClick=${(e) => { if (e.button === 1) { e.preventDefault(); app.closeTab(t.id); } }}
-          onContextMenu=${(e) => tabMenu(e, t)}
-          draggable=${inApp ? 'true' : 'false'} onDragStart=${(e) => { e.dataTransfer.setData('application/x-tab', t.id); e.dataTransfer.effectAllowed = 'move'; }}
-          onDragEnd=${(e) => { const bar = e.currentTarget.closest('.tabbar'); if (bar) app.tabInNewWindow(t, 'tearOff', { strip: bar.getBoundingClientRect().bottom, only: app.tabs.length === 1 }); }}
-          onDragOver=${(e) => { if (app.drag && p.view === 'browse') { e.preventDefault(); setDropTab(t.id); } }} onDragLeave=${() => setDropTab(null)}
-          onDrop=${(e) => { setDropTab(null); if (app.drag && p.view === 'browse') { e.preventDefault(); const paths = app.drag.paths; app.drag = null; app.ops.drop(paths, p.path, e); } }}>
-          ${p.view === 'browse' ? html`<${FolderIcon} size=${16} color=${p.data?.label} />` : html`<${Icon} n=${icon} size=${15} />`}
-          <span class="tab-t">${p.title}</span>
-          ${p.loading && html`<span class="spin" aria-hidden="true"></span>`}
-          <button class="tab-x" title="Close tab" aria-label="Close tab" onClick=${(e) => { e.stopPropagation(); app.closeTab(t.id); }}><${Icon} n="close" size=${12} /></button>
-        </div>`;
-      })}
-      <button class="tb new-tab" title=${Tip('New tab', 'newTab')} aria-label="New tab" onClick=${() => runCommand('newTab')}><${Icon} n="plus" /></button>
-    </div>
+    ${app.paneB ? html`<span class="tabbar-title">${app.pane.title}</span>` : html`<${TabStrip} side="a" />`}
     <div class="tabbar-drag"></div>
     ${inApp && html`<${WindowButtons} />`}
   </header>`;
@@ -73,14 +47,22 @@ function WindowButtons() {
 /* ---------------------------------- address bar --------------------------------- */
 
 async function siblingsMenu(ev, seg, next) {
-  const r = ev.currentTarget.getBoundingClientRect();
+  const anchor = ev.currentTarget, r = anchor.getBoundingClientRect();
+  if (app.closeMenuOf(anchor)) return;
   try {
     const { dirs } = await get('/api/subdirs', { path: seg.path });
     const list = dirs.filter((d) => app.settings.showHidden || !d.hidden).slice(0, 80);
     app.showMenu(r.left, r.bottom + 4, list.length ? list.map((d) => ({
       label: d.name, folder: true, check: !!next && samePath(next.path, d.path), onClick: () => app.go(d.path),
-    })) : [{ label: 'No subfolders', disabled: true }], { maxHeight: 360 });
+    })) : [{ label: 'No subfolders', disabled: true }], { maxHeight: 360, anchor });
   } catch (e) { app.toast(e.message, { kind: 'error' }); }
+}
+
+function drivesMenu(ev, pane) {
+  const anchor = ev.currentTarget, r = anchor.getBoundingClientRect();
+  app.showMenu(r.left, r.bottom + 4, app.drives.map((d) => ({
+    label: driveName(d), icon: d.removable ? 'usb' : 'drive', check: !!pane.cwd && pane.cwd.toLowerCase().startsWith(d.mount.toLowerCase()), onClick: () => pane.open(d.mount),
+  })), { anchor });
 }
 
 export function AddressBar({ pane, compact = false }) {
@@ -105,8 +87,9 @@ export function AddressBar({ pane, compact = false }) {
   const fetchSugg = useRef(debounce(async (v) => {
     const out = [];
     try { if (/[\\/]/.test(v)) out.push(...(await get('/api/complete', { path: v })).items.map((i) => ({ ...i, kind: 'dir' }))); } catch (_) { /* ignore */ }
-    const low = v.toLowerCase();
+    const low = v.trim().toLowerCase();
     if (low) {
+      out.unshift(...app.drives.filter((d) => d.mount.toLowerCase().startsWith(low) || d.name.toLowerCase().startsWith(low)).map((d) => ({ name: driveName(d), path: d.mount, kind: d.removable ? 'usb' : 'drive' })));
       const extra = (app.settings.recents || []).filter((r) => r.p.toLowerCase().includes(low) && !out.some((o) => samePath(o.path, r.p))).slice(0, 5)
         .map((r) => ({ name: baseName(r.p), path: r.p, kind: 'recent' }));
       out.push(...extra);
@@ -145,17 +128,18 @@ export function AddressBar({ pane, compact = false }) {
         onInput=${(e) => { setVal(e.currentTarget.value); fetchSugg(e.currentTarget.value); }} onKeyDown=${onKey} onBlur=${() => setTimeout(() => setEditing(false), 120)} />
       ${sugg.length > 0 && html`<ul class="sugg" role="listbox">${sugg.map((s, i) => html`<li key=${s.path} role="option" class=${cls(i === idx && 'on')}
         onMouseDown=${(e) => { e.preventDefault(); commit(s.path); }}>
-        <${Icon} n=${s.kind === 'recent' ? 'clock' : 'folder'} size=${14} /><b>${s.name}</b><span class="mono">${s.path}</span></li>`)}</ul>`}
+        <${Icon} n=${{ recent: 'clock', dir: 'folder' }[s.kind] || s.kind} size=${14} /><b>${s.name}</b><span class="mono">${s.path}</span></li>`)}</ul>`}
     </div>`;
   }
 
   let segs = [];
   let lead = null;
   if (loc) segs = pathSegments(loc);
-  else lead = { home: 'This PC', search: 'Search', overview: 'Overview', usage: 'Storage', cleanup: 'Cleanup' }[pane.view];
+  else lead = { home: 'This PC', search: 'Search', overview: 'Overview', usage: 'Storage', cleanup: 'Cleanup', bin: app.ops.trashName }[pane.view];
 
   return html`<div class=${cls('addr', compact && 'compact')} onClick=${(e) => { if (e.target === e.currentTarget || e.target === crumbs.current) begin(); }} title="Click to edit the path">
     <button class="root" title="This PC" onClick=${(e) => { e.stopPropagation(); pane.showHome(); }}><${Icon} n="home" size=${15} /></button>
+    <button class="chev" title="Drives" aria-label="Drives" onClick=${(e) => { e.stopPropagation(); drivesMenu(e, pane); }}><${Icon} n="chevR" size=${12} /></button>
     <div class="crumbs" ref=${crumbs}>
       ${lead && html`<span class="crumb-static">${lead}</span>`}
       ${segs.map((s, i) => html`<span class="seg" key=${s.path}>
@@ -220,12 +204,12 @@ function CommandBar() {
       { type: 'sep' },
       { label: 'Group by', header: true },
       ...['none', 'type', 'mtime', 'size', 'name'].map((g) => ({ label: { none: 'No grouping', type: 'Type', mtime: 'Date modified', size: 'Size', name: 'Name' }[g], check: pane.groupBy === g, onClick: () => pane.setGroup(g) })),
-    ]);
+    ], { anchor: ev.currentTarget });
   };
   const newMenu = (ev) => {
     const r = ev.currentTarget.getBoundingClientRect();
     const mk = (id, over = {}) => ({ label: byId[id].title, icon: byId[id].icon, shortcut: shortcutOf(id), disabled: !isEnabled(byId[id]), onClick: byId[id].run, ...over });
-    app.showMenu(r.left, r.bottom + 4, [mk('newFolder'), mk('newFile'), mk('newMd'), { type: 'sep' }, mk('upload')]);
+    app.showMenu(r.left, r.bottom + 4, [mk('newFolder'), mk('newFile'), mk('newMd'), { type: 'sep' }, mk('upload')], { anchor: ev.currentTarget });
   };
   const inBrowse = pane.view === 'browse';
   if (!inBrowse && pane.view !== 'search') return html`<div class="cmdbar"></div>`;
@@ -283,9 +267,20 @@ function StatusBar() {
 
 /* -------------------------------------- splitter -------------------------------- */
 
+/** Between the two sides of a split window. Double-click makes them equal. */
+function startPanes(ev) {
+  const box = ev.currentTarget.parentElement, r = box.getBoundingClientRect();
+  let at = null;
+  const move = (m) => { at = clamp((m.clientX - r.left) / r.width, 0.2, 0.8); box.style.setProperty('--at', at); };
+  const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); document.body.classList.remove('resizing'); if (at) app.setSettings({ splitAt: at }); };
+  document.body.classList.add('resizing');
+  window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+}
+
 export function Splitter({ kind }) {
   const start = (ev) => {
     ev.preventDefault();
+    if (kind === 'panes') return startPanes(ev);
     const s = app.settings;
     const x0 = ev.clientX, w0 = kind === 'sidebar' ? s.sidebarW : s.detailsW;
     // The widths are set on `.app`, so that is where the drag has to change them.
@@ -301,7 +296,7 @@ export function Splitter({ kind }) {
     document.body.classList.add('resizing');
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
   };
-  return html`<div class=${'splitter ' + kind} onMouseDown=${start} role="separator" aria-orientation="vertical"></div>`;
+  return html`<div class=${'splitter ' + kind} onMouseDown=${start} onDblClick=${() => kind === 'panes' && app.setSettings({ splitAt: 0.5 })} role="separator" aria-orientation="vertical"></div>`;
 }
 
 export { TabBar, Toolbar, CommandBar, StatusBar };

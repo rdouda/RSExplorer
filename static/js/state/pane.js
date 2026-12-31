@@ -32,7 +32,7 @@ export class Pane extends Emitter {
     this.app = app;
     this.id = ++seq;
     this.side = side;
-    this.view = 'home';             // home | browse | search | overview | usage | cleanup
+    this.view = 'home';             // home | browse | search | overview | usage | cleanup | bin
     this.path = null;
     this.data = null;
     this.loading = false;
@@ -73,6 +73,7 @@ export class Pane extends Emitter {
       case 'overview': return 'Overview';
       case 'usage': return 'Storage';
       case 'cleanup': return 'Cleanup';
+      case 'bin': return this.app.ops.trashName;
       default: return 'This PC';
     }
   }
@@ -87,14 +88,24 @@ export class Pane extends Emitter {
     this.hIndex = this.history.length - 1;
   }
 
-  async open(path, { push = true, select = null, quiet = false } = {}) {
+  /** For a new tab: the folder it is about to open, with what `twin` already knows about it. */
+  startAt(path, twin = null) {
+    this.view = 'browse';
+    this.path = path;
+    if (!twin) { this.loading = true; return; }
+    for (const k of ['data', 'sig', 'dirSizes', 'scrollTop', 'viewMode', 'sortKey', 'sortDir', 'groupBy']) this[k] = twin[k];
+    this.dirSizes = new Map(twin.dirSizes);
+    this.derive();
+  }
+
+  async open(path, { push = true, select = null, quiet = false, note = true } = {}) {
     if (!path) return this.showHome(push);
     const tok = ++this._tok;
     if (!quiet) { this.loading = true; this.emit(); }
     try {
       const d = await get('/api/browse', { path });
       if (tok !== this._tok) return;
-      const changedFolder = !samePath(this.path, d.path) || this.view !== 'browse';
+      const changedFolder = !this.data || !samePath(this.path, d.path) || this.view !== 'browse';
       this.view = 'browse';
       this.path = d.path;
       this.data = d;
@@ -108,7 +119,7 @@ export class Pane extends Emitter {
         this.cursor = this.anchor = null;
         this.dirSizes = new Map();
         this.scrollTop = 0;
-        this.app.noteVisit(d.path);
+        if (note) this.app.noteVisit(d.path);
       } else {
         // Keep selection across silent refreshes, dropping vanished items.
         const names = new Set(d.entries.map((e) => e.path));

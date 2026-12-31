@@ -434,11 +434,17 @@ impl Shell {
             "look" => {
                 let dark = m["dark"].as_bool().unwrap_or(false);
                 w.window.set_theme(Some(if dark { Theme::Dark } else { Theme::Light }));
-                w.window.set_background_color(Some(backdrop(dark)));
+                w.window.set_background_color(Some(m["bg"].as_str().and_then(hex_color).unwrap_or(backdrop(dark))));
             }
             _ => {}
         }
     }
+}
+
+/// `#rrggbb`, as the page writes its colours.
+fn hex_color(s: &str) -> Option<(u8, u8, u8, u8)> {
+    let n = u32::from_str_radix(s.trim().strip_prefix('#').filter(|h| h.len() == 6)?, 16).ok()?;
+    Some(((n >> 16) as u8, (n >> 8) as u8, n as u8, 255))
 }
 
 fn backdrop(dark: bool) -> (u8, u8, u8, u8) { if dark { (13, 15, 20, 255) } else { (232, 235, 241, 255) } }

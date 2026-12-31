@@ -4,17 +4,12 @@
 import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact.js';
 import { get, post } from '../lib/api.js';
 import { native } from '../lib/native.js';
+import { applyLook } from '../lib/themes.js';
 import { fuzzy } from '../lib/fuzzy.js';
 import { Icon, EntryIcon, FolderIcon } from '../lib/icons.js';
 import { baseName, cls, debounce, parentPath, relTime } from '../lib/util.js';
 
 const OPEN_APP = { type: 'app', key: 'rsx' };
-
-function applyLook({ theme = 'system', accent = 'cobalt', density = 'comfortable' }) {
-  const d = document.documentElement;
-  if (theme === 'system') delete d.dataset.theme; else d.dataset.theme = theme;
-  d.dataset.accent = accent; d.dataset.density = density;
-}
 
 export function Quick() {
   const [q, setQ] = useState('');

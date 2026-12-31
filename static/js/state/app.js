@@ -1,7 +1,9 @@
 import { Emitter } from '../lib/store.js';
 import { get, post, put } from '../lib/api.js';
 import { inApp, native } from '../lib/native.js';
-import { baseName, debounce, isInside, samePath, stored, uid } from '../lib/util.js';
+import { baseName, debounce, isInside, parentPath, samePath, stored, uid } from '../lib/util.js';
+import { visit } from '../lib/recents.js';
+import { LOOK, applyLook, isDark, systemDark } from '../lib/themes.js';
 import { Pane } from './pane.js';
 import { Ops } from './ops.js';
 import { media } from './media.js';
@@ -9,20 +11,23 @@ import { NewsDialog } from '../ui/news.js';
 import { closeEditor } from '../ui/editor.js';
 
 const DEFAULTS = {
-  theme: 'system', accent: 'cobalt', density: 'comfortable',
+  theme: 'system', lightStyle: 'light', darkStyle: 'dark', accent: 'cobalt', density: 'comfortable',
   showHidden: false, foldersFirst: true, confirmDelete: false,
   viewMode: 'details', iconSize: 112, sortKey: 'name', sortDir: 1, groupBy: 'none',
   cols: { ctime: false, mtime: true, type: true, size: true },
   colW: { mtime: 160, ctime: 160, type: 140, size: 96, loc: 260 },
   sidebarOpen: true, sidebarW: 248, detailsOpen: true, detailsW: 328,
-  pins: null, recents: [], recentsOpen: false, tabs: [], activeTab: 0, split: false, splitPath: null, treeOpen: [],
+  pins: null, recents: [], recentsOpen: false, tabs: [], activeTab: 0, split: false, tabsB: [], activeTabB: 0, splitAt: 0.5, treeOpen: [],
   searchHistory: [], openInside: true, autoplay: true, closeToTray: true, hotkey: true, trayHint: false, autoUpdate: true,
 };
 
 // What a window has open. Only the first window saves it, to be restored at the next start.
-const LAYOUT = ['tabs', 'activeTab', 'split', 'splitPath'];
+const LAYOUT = ['tabs', 'activeTab', 'split', 'tabsB', 'activeTabB'];
 // What every window keeps to itself after it has started.
-const LOCAL = [...LAYOUT, 'treeOpen', 'sidebarOpen', 'detailsOpen'];
+const LOCAL = [...LAYOUT, 'splitAt', 'treeOpen', 'sidebarOpen', 'detailsOpen'];
+
+const noTabs = () => ({ tabs: [], active: null });
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 class App extends Emitter {
   constructor() {
@@ -36,7 +41,10 @@ class App extends Emitter {
     this.drives = []; this.places = []; this.home = null; this.platform = 'windows'; this.sep = '\\';
     this.index = null; this.appInfo = null; this.update = null; this.apps = []; this.maximized = false;
 
-    this.tabs = []; this.activeTab = null; this.paneB = null; this.side = 'a'; this.closedTabs = [];
+    // Left and right side of the window, each with tabs of its own. Without a split all are in `a`.
+    this.groups = { a: noTabs(), b: noTabs() };
+    this.side = 'a'; this.closedTabs = [];
+    this.tabDrag = null;             // { id, side, done } while a tab is dragged
     this.clipboard = null;           // { mode: 'copy' | 'cut', paths }
     this.drag = null;                // { paths, side }
     this.undoStack = []; this.redoStack = [];
@@ -65,7 +73,7 @@ class App extends Emitter {
     this.tree.expanded = new Set(this.settings.treeOpen || []);
     try {
       const p = await get('/api/places');
-      this.drives = p.drives || []; this.places = p.places || [];
+      this.drives = p.drives || []; this.places = p.places || []; this._drivesAt = Date.now();
       this.home = p.home; this.platform = p.platform; this.sep = p.sep;
     } catch (e) { this.toast(`Could not read drives: ${e.message}`, { kind: 'error' }); }
     if (!this.settings.pins) {
@@ -77,19 +85,20 @@ class App extends Emitter {
     get('/api/app').then((i) => { this.appInfo = i; this.emit(); }).catch(() => {});
 
     if (!this.primary) Object.assign(this.settings, { tabs: [this.init0.path || null], activeTab: 0, split: false });
-    const saved = this.settings.tabs?.length ? this.settings.tabs : [this.home];
-    for (const path of saved) {
-      const pane = new Pane(this, { side: 'a' });
-      const tab = { id: uid('t'), pane };
-      this.tabs.push(tab);
-      if (!path && this.init0.view) pane.showView(this.init0.view);
-      else pane.open(path, { push: true }).catch(() => {});
-    }
-    this.activeTab = this.tabs[Math.min(this.settings.activeTab || 0, this.tabs.length - 1)].id;
-    if (this.settings.split) {
-      this.paneB = new Pane(this, { side: 'b' });
-      this.paneB.open(this.settings.splitPath || this.home);
-    }
+    const restore = (side, paths, active) => {
+      const g = this.groups[side];
+      for (const path of paths) {
+        const pane = new Pane(this, { side });
+        g.tabs.push({ id: uid('t'), pane });
+        if (!path && side === 'a' && this.init0.view) pane.showView(this.init0.view);
+        // Tabs that come back by themselves are not visits.
+        else pane.open(path, { note: !this.primary }).catch(() => {});
+      }
+      g.active = g.tabs[Math.min(active || 0, g.tabs.length - 1)].id;
+    };
+    const s = this.settings;
+    restore('a', s.tabs?.length ? s.tabs : [this.home], s.activeTab);
+    if (s.split) restore('b', s.tabsB?.length ? s.tabsB : [s.splitPath || this.home], s.activeTabB);
     this.ready = true;
     this.emit();
     window.__native = (m) => this.fromWindow(m);
@@ -97,8 +106,9 @@ class App extends Emitter {
     requestAnimationFrame(() => requestAnimationFrame(() => native('ready')));
 
     setInterval(() => this.pollIndex(), 2000);
-    setInterval(() => { if (!document.hidden) this.visiblePanes().forEach((p) => p.checkChanges()); }, 2200);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) { this.visiblePanes().forEach((p) => p.checkChanges()); this.pollIndex(true); } else if (this.quickLook) this.closeQuickLook(); });
+    setInterval(() => { if (!document.hidden) this.visiblePanes().forEach((p) => p.checkChanges()); this.checkDrives(); }, 2200);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) { this.visiblePanes().forEach((p) => p.checkChanges()); this.pollIndex(true); this.checkDrives(true); } else if (this.quickLook) this.closeQuickLook(); });
+    systemDark.addEventListener('change', () => { this.applyLook(); this.emit(); });
     // Once the window has settled, and now and then after that.
     setTimeout(() => this.loadCleanup({ quiet: true }), 10000);
     setInterval(() => { if (!document.hidden) this.loadCleanup({ quiet: true }); }, 30 * 60e3);
@@ -121,7 +131,6 @@ class App extends Emitter {
       // The first window was closed; this one now keeps the tabs for the next start.
       case 'primary':
         this.primary = true;
-        this.setSettings({ split: !!this.paneB });
         this.layoutChanged();
         break;
       case 'settings': this.syncSettings(); break;
@@ -183,7 +192,7 @@ class App extends Emitter {
   setSettings(patch) {
     Object.assign(this.settings, patch);
     Object.keys(patch).forEach((k) => this.markDirty(k));
-    if ('theme' in patch || 'accent' in patch || 'density' in patch) this.applyLook();
+    if (LOOK.some((k) => k in patch)) this.applyLook();
     if ('closeToTray' in patch) native('tray', { on: patch.closeToTray });
     if ('hotkey' in patch) native('hotkey', { on: patch.hotkey });
     if ('showHidden' in patch || 'foldersFirst' in patch) this.allPanes().forEach((p) => { p.derive(); p.emit(); });
@@ -192,15 +201,12 @@ class App extends Emitter {
   }
 
   applyLook() {
-    const d = document.documentElement;
-    const { theme, accent, density } = this.settings;
-    if (theme === 'system') delete d.dataset.theme; else d.dataset.theme = theme;
-    d.dataset.accent = accent; d.dataset.density = density;
-    native('look', { dark: this.isDark });
-    try { localStorage.setItem('fx:look', JSON.stringify({ theme, accent, density })); } catch (_) { /* private mode */ }
+    applyLook(this.settings);
+    native('look', { dark: this.isDark, bg: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() });
+    try { localStorage.setItem('fx:look', JSON.stringify(Object.fromEntries(LOOK.map((k) => [k, this.settings[k]])))); } catch (_) { /* private mode */ }
   }
 
-  get isDark() { const t = this.settings.theme; return t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches); }
+  get isDark() { return isDark(this.settings); }
 
   markDirty(key) { if (this.primary || !LAYOUT.includes(key)) this._dirty.add(key); }
 
@@ -219,28 +225,47 @@ class App extends Emitter {
     const changed = Object.keys(saved).filter((k) => !LOCAL.includes(k) && !this._dirty.has(k) && JSON.stringify(saved[k]) !== JSON.stringify(this.settings[k]));
     if (!changed.length) return;
     changed.forEach((k) => { this.settings[k] = saved[k]; });
-    if (changed.some((k) => ['theme', 'accent', 'density'].includes(k))) this.applyLook();
+    if (changed.some((k) => LOOK.includes(k))) this.applyLook();
     if (changed.some((k) => ['showHidden', 'foldersFirst'].includes(k))) this.allPanes().forEach((p) => { p.derive(); p.emit(); });
     this.emit();
   }
 
   /* --------------------------------- panes ---------------------------------- */
 
-  get tab() { return this.tabs.find((t) => t.id === this.activeTab) || this.tabs[0]; }
-  get pane() { return this.side === 'b' && this.paneB ? this.paneB : this.tab.pane; }
-  get otherPane() { return this.paneB ? (this.side === 'b' ? this.tab.pane : this.paneB) : null; }
-  allPanes() { return [...this.tabs.map((t) => t.pane), ...(this.paneB ? [this.paneB] : [])]; }
-  visiblePanes() { return [this.tab?.pane, this.paneB].filter(Boolean); }
+  /** Every tab of the window, left side first. */
+  get tabs() { return [...this.groups.a.tabs, ...this.groups.b.tabs]; }
+  tabOf(side) { const g = this.groups[side]; return g.tabs.find((t) => t.id === g.active) || g.tabs[0]; }
+  sideOf(id) { return ['a', 'b'].find((s) => this.groups[s].tabs.some((t) => t.id === id)); }
+  get tab() { return this.tabOf(this.side) || this.tabOf('a'); }
+  get pane() { return this.tab.pane; }
+  /** The right side, when the window is split. */
+  get paneB() { return this.tabOf('b')?.pane || null; }
+  get otherSide() { return this.side === 'a' ? 'b' : 'a'; }
+  get otherPane() { return this.paneB ? this.tabOf(this.otherSide).pane : null; }
+  allPanes() { return this.tabs.map((t) => t.pane); }
+  visiblePanes() { return [this.tabOf('a')?.pane, this.paneB].filter(Boolean); }
 
   focusSide(side) { if (this.side !== side && (side === 'a' || this.paneB)) { this.side = side; this.emit(); } }
 
-  newTab(path = null, { activate = true, select = null } = {}) {
-    const pane = new Pane(this, { side: 'a' });
+  newTab(path = null, { activate = true, select = null, side = this.side } = {}) {
+    const g = this.groups[side], first = !g.tabs.length;
+    const pane = new Pane(this, { side });
     const tab = { id: uid('t'), pane };
-    const i = this.tabs.findIndex((t) => t.id === this.activeTab);
-    this.tabs.splice(i + 1, 0, tab);
-    if (path) pane.open(path, { select }); else pane.showHome();
-    if (activate) { this.activeTab = tab.id; this.side = 'a'; }
+    g.tabs.splice(g.tabs.findIndex((t) => t.id === g.active) + 1, 0, tab);
+    if (first) g.active = tab.id;
+    let ready = null;
+    if (path) {
+      // A folder that is on screen already is shown at once. Any other gets a moment to load
+      // before the tab comes to the front, so nothing half empty flashes by.
+      const twin = this.visiblePanes().find((p) => p !== pane && p.view === 'browse' && p.data && samePath(p.path, path));
+      pane.startAt(path, twin);
+      const opened = pane.open(path, { select, quiet: !!twin });
+      if (!twin && !first) ready = Promise.race([opened, wait(150)]);
+    } else pane.showHome();
+    if (activate && ready) {
+      this._next = tab.id;
+      ready.then(() => { if (this._next === tab.id && this.sideOf(tab.id)) this.selectTab(tab.id); });
+    } else if (activate) this.selectTab(tab.id);
     this.layoutChanged(); this.emit();
     return tab;
   }
@@ -248,12 +273,51 @@ class App extends Emitter {
   closeTab(id) {
     // Closing the only tab closes the window.
     if (this.tabs.length === 1) { if (inApp) this.closeWindow(); else this.tabs[0].pane.showHome(); return; }
-    const i = this.tabs.findIndex((t) => t.id === id);
-    if (i < 0) return;
-    const [t] = this.tabs.splice(i, 1);
+    const side = this.sideOf(id);
+    if (!side) return;
+    const t = this._take(id);
     this.closedTabs.push(t.pane.view === 'browse' ? t.pane.path : null);
-    if (this.activeTab === id) this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)].id;
+    this._settle();
+  }
+
+  /** Takes a tab out of its side; the one next to it comes to the front. */
+  _take(id) {
+    const g = this.groups[this.sideOf(id)], i = g.tabs.findIndex((t) => t.id === id);
+    const [t] = g.tabs.splice(i, 1);
+    if (g.active === id) g.active = g.tabs[Math.min(i, g.tabs.length - 1)]?.id ?? null;
+    return t;
+  }
+
+  /** A side without tabs goes, and the other one gets the whole window. */
+  _settle() {
+    const { a, b } = this.groups;
+    if (!a.tabs.length) { this.groups = { a: b, b: noTabs() }; this.side = 'a'; }
+    if (!this.groups.b.tabs.length) this.side = 'a';
+    for (const s of ['a', 'b']) this.groups[s].tabs.forEach((t) => { t.pane.side = s; });
     this.layoutChanged(); this.emit();
+  }
+
+  /** Puts a tab on a side, in front of the tab `before` or at the end. Moves it within its side too. */
+  moveTab(id, side, before = null) {
+    if (!this.sideOf(id) || before === id) return;
+    const t = this._take(id), g = this.groups[side];
+    const i = before ? g.tabs.findIndex((x) => x.id === before) : -1;
+    g.tabs.splice(i < 0 ? g.tabs.length : i, 0, t);
+    g.active = id; this.side = side; this._next = null;
+    this._settle();
+  }
+
+  /** Splits the window with this tab on one side and the others on the other. */
+  splitWith(id, side = 'b') {
+    if (this.paneB) return this.moveTab(id, side);
+    if (this.tabs.length === 1) this.toggleSplit();
+    else if (side === 'b') this.moveTab(id, 'b');
+    else {
+      const t = this._take(id);
+      this.groups = { a: { tabs: [t], active: id }, b: this.groups.a };
+      this.side = 'a';
+      this._settle();
+    }
   }
 
   /** Opens what a tab shows in a window of its own. */
@@ -264,23 +328,31 @@ class App extends Emitter {
   }
 
   reopenTab() { if (this.closedTabs.length) this.newTab(this.closedTabs.pop()); }
-  selectTab(id) { this.activeTab = id; this.side = 'a'; this.layoutChanged(); this.emit(); }
+  selectTab(id) {
+    const side = this.sideOf(id);
+    if (!side) return;
+    this._next = null;
+    this.groups[side].active = id; this.side = side;
+    this.layoutChanged(); this.emit();
+  }
   cycleTab(dir) {
-    const i = this.tabs.findIndex((t) => t.id === this.activeTab);
-    this.selectTab(this.tabs[(i + dir + this.tabs.length) % this.tabs.length].id);
+    const { tabs, active } = this.groups[this.side];
+    this.selectTab(tabs[(tabs.findIndex((t) => t.id === active) + dir + tabs.length) % tabs.length].id);
   }
 
   toggleSplit() {
-    if (this.paneB) { this.paneB = null; this.side = 'a'; this.setSettings({ split: false }); }
-    else {
-      this.paneB = new Pane(this, { side: 'b' });
-      const p = this.tab.pane;
-      if (p.view === 'browse') this.paneB.open(p.path); else this.paneB.showHome();
-      this.side = 'b';
-      this.setSettings({ split: true });
-    }
-    this.layoutChanged(); this.emit();
+    if (!this.paneB) { const p = this.pane; this.newTab(p.view === 'browse' ? p.path : null, { side: 'b' }); return; }
+    // The tabs of the right side move over, except folders that are open on the left as well.
+    const { a, b } = this.groups, front = this.tab;
+    const twin = (t) => a.tabs.find((x) => t.pane.view === x.pane.view && (t.pane.view === 'home' || (t.pane.view === 'browse' && samePath(x.pane.path, t.pane.path))));
+    a.active = (twin(front) || front).id;
+    a.tabs.push(...b.tabs.filter((t) => !twin(t)));
+    this.groups.b = noTabs();
+    this._settle();
   }
+
+  /** Shows a folder on the other side, splitting the window if it is not yet. */
+  openOther(path) { if (this.otherPane) this.otherPane.open(path); else this.newTab(path, { side: 'b' }); }
 
   /** Open a folder in the active pane, a new tab, or the other pane. */
   go(path, { newTab = false, select = null } = {}) {
@@ -289,9 +361,9 @@ class App extends Emitter {
   }
 
   _layoutChanged() {
-    const tabs = this.tabs.map((t) => (t.pane.view === 'browse' ? t.pane.path : null));
-    const i = this.tabs.findIndex((t) => t.id === this.activeTab);
-    this.setSettings({ tabs, activeTab: Math.max(0, i), splitPath: this.paneB?.view === 'browse' ? this.paneB.path : null });
+    const save = (g) => [g.tabs.map((t) => (t.pane.view === 'browse' ? t.pane.path : null)), Math.max(0, g.tabs.findIndex((t) => t.id === g.active))];
+    const [tabs, activeTab] = save(this.groups.a), [tabsB, activeTabB] = save(this.groups.b);
+    this.setSettings({ tabs, activeTab, split: !!this.paneB, tabsB, activeTabB });
   }
 
   selectionChanged() { this.emit(); }
@@ -312,17 +384,34 @@ class App extends Emitter {
     this.setSettings({ pins });
   }
 
+  /** What the sidebar lists as recent: pinned folders and drives are there already. */
+  isRecent(r) { return !!parentPath(r.p) && !this.isPinned(r.p); }
   noteVisit(path) {
-    const list = [...(this.settings.recents || [])];
-    const i = list.findIndex((r) => samePath(r.p, path));
-    // A folder already listed keeps its place; only new ones go on top.
-    if (i >= 0) list[i] = { ...list[i], c: list[i].c + 1, t: Date.now() };
-    else list.unshift({ p: path, c: 1, t: Date.now() });
-    // Full: forget the one visited longest ago, wherever it sits.
-    while (list.length > 100) list.splice(list.reduce((old, r, k) => (r.t < list[old].t ? k : old), 0), 1);
-    this.settings.recents = list;
+    this.settings.recents = visit(this.settings.recents, path, (r) => this.isRecent(r));
     this.markDirty('recents');
     this._save();
+  }
+
+  /* ---------------------------------- drives -------------------------------- */
+
+  /** Notices drives that were plugged in or pulled out. The letters are asked often, the drives
+      themselves only when those change, and now and then for the free space and memory cards. */
+  async checkDrives(now = false) {
+    try {
+      const { letters } = await get('/api/drives/letters');
+      const at = Date.now();
+      // A new drive can take a few seconds before it answers.
+      if (letters !== this._letters) { if (this._letters !== undefined) this._drivesUntil = at + 12000; this._letters = letters; now = true; }
+      if (!now && at > (this._drivesUntil || 0) && at - this._drivesAt < 20000) return;
+      this._drivesAt = at;
+      const { drives } = await get('/api/places');
+      if (JSON.stringify(drives) === JSON.stringify(this.drives)) return;
+      // Another stick may get the same letter: forget the folders of the one that left.
+      const gone = this.drives.filter((d) => !drives.some((x) => x.mount === d.mount));
+      for (const p of [...this.tree.kids.keys()]) if (gone.some((d) => isInside(p, d.mount))) this.tree.kids.delete(p);
+      this.drives = drives;
+      this.emit();
+    } catch (_) { /* server restarting */ }
   }
 
   /* ----------------------------------- tree --------------------------------- */
@@ -470,7 +559,12 @@ class App extends Emitter {
   }
   dismissToast(id) { if (this.toasts.some((t) => t.id === id)) { this.toasts = this.toasts.filter((t) => t.id !== id); this.emit(); } }
 
-  showMenu(x, y, items, opts = {}) { this.menu = { x, y, items, ...opts }; this.emit(); }
+  /** `anchor` is the button a menu belongs to: pressing it again closes the menu. */
+  showMenu(x, y, items, opts = {}) {
+    if (this.closeMenuOf(opts.anchor)) return;
+    this.menu = { x, y, items, ...opts }; this.emit();
+  }
+  closeMenuOf(anchor) { const mine = !!anchor && this.menu?.anchor === anchor; if (mine) this.closeMenu(); return mine; }
   closeMenu() { if (this.menu) { this.menu = null; this.emit(); } }
 
   /** Promise-based dialogs, rendered by <DialogHost>. */
