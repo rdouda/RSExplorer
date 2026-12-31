@@ -347,6 +347,17 @@ mod tests {
         d
     }
 
+    /// libarchive opens files so that programs started meanwhile inherit them. Other tests start
+    /// some, which keep our files in use until they end.
+    #[cfg(windows)]
+    fn remove_when_free(dir: &Path) {
+        let start = Instant::now();
+        while let Err(e) = fs::remove_dir_all(dir) {
+            assert!(start.elapsed() < Duration::from_secs(20), "{}: {e}", dir.display());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     #[test]
     fn zip_with_a_hostile_name() {
         let d = scratch("zip");
@@ -394,6 +405,6 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(fs::read_to_string(d.join("out/Été/日本 [1].txt")).unwrap(), "hello");
         assert!(list(&{ fs::write(d.join("bad.7z"), b"not an archive").unwrap(); d.join("bad.7z") }, Duration::from_secs(5)).is_err());
-        fs::remove_dir_all(&d).unwrap();
+        remove_when_free(&d);
     }
 }
