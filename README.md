@@ -22,6 +22,14 @@ and desktop stay Windows' own, as do Control Panel, the Recycle Bin, phones and 
 
 The installer is not code-signed, so Windows SmartScreen may ask once: *More info*, *Run anyway*.
 
+## Updates
+
+RSExplorer looks for a new [release](https://github.com/rdouda/RSExplorer/releases) every six hours,
+downloads it in the background and checks it against the SHA-256 GitHub lists. It installs itself
+while the window is closed and the player is empty, or when you quit, then shows what changed. The
+request to GitHub carries nothing about you or your files. *Settings, About* has the switch and a
+button to check at once.
+
 ## What it does
 
 **Win+E**
@@ -109,10 +117,18 @@ src/
   search.rs       query language and ranking
   analyze.rs      storage map, overview, duplicates, search inside files
   cleanup.rs      clean-up suggestions
+  update.rs       updates from GitHub Releases
   browse.rs, files.rs, ops.rs   folders, file contents, copy/move/delete jobs
 static/           the UI: Preact, no build step
 installer/        RSExplorer-Setup.exe
 ```
+
+### Releasing
+
+1. Set the new version in `Cargo.toml` and `installer/Cargo.toml`, and describe it in `CHANGELOG.md`.
+2. Commit, then `git tag v1.0.5` and `git push origin main v1.0.5`.
+
+GitHub tests, builds and publishes it (`.github/workflows/release.yml`).
 
 ## Security
 

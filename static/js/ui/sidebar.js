@@ -134,23 +134,10 @@ export function Sidebar() {
       </section>
       <${Labels} />
     </div>
-    <${IndexStatus} />
     <div class="side-foot">
       <button class="tb" title="Settings (Ctrl+,)" aria-label="Settings" onClick=${() => runCommand('settings')}><${Icon} n="sliders" /></button>
       <button class="tb" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" onClick=${() => runCommand('shortcuts')}><${Icon} n="keyboard" /></button>
       <button class="tb" title=${app.isDark ? 'Switch to light' : 'Switch to dark'} aria-label="Switch between light and dark" onClick=${() => app.setSettings({ theme: app.isDark ? 'light' : 'dark' })}><${Icon} n=${app.isDark ? 'sun' : 'moon'} /></button>
     </div>
   </aside>`;
-}
-
-/** One quiet line about the search index; a progress bar only while it learns the PC. */
-function IndexStatus() {
-  const ix = app.index;
-  if (!ix) return null;
-  const first = ix.phase === 'first', n = ix.files.toLocaleString();
-  const why = { game: 'Paused while a full-screen app runs', battery: 'Paused to save battery', user: 'Paused' }[ix.resting];
-  const text = why || (first ? `Learning your files, ${Math.round(ix.progress * 100)}%` : ix.phase === 'catchup' ? 'Checking for changes' : 'Search is up to date');
-  return html`<button class="ixs" title=${`${n} files searchable. ${ix.current && app.indexBusy ? `Now in ${ix.current}` : 'Updates by itself as files change.'}`} onClick=${() => app.pane.showView('overview')}>
-    <i class=${cls('dot', why ? 'rest' : app.indexBusy ? 'busy' : 'ok')}></i><span><b>${text}</b><small>${n} files</small></span>
-    ${first && html`<div class="bar"><i style=${{ width: `${Math.max(2, ix.progress * 100)}%` }}></i></div>`}</button>`;
 }

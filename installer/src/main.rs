@@ -3,6 +3,8 @@
 //! `RSExplorer-Setup.exe`            shows the window
 //! `RSExplorer-Setup.exe --silent`   installs with the defaults; also `--dir=<folder>`,
 //!                                   `--no-default`, `--no-desktop`, `--startup`, `--no-launch`
+//! `RSExplorer-Setup.exe --silent --update`  replaces the program and leaves every choice as it is;
+//!                                   `--hidden` starts it in the tray afterwards
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
@@ -27,14 +29,14 @@ mod win {
     const VERSION: &str = env!("CARGO_PKG_VERSION");
 
     #[derive(Clone)]
-    struct Options { dir: PathBuf, default: bool, desktop: bool, startup: bool, launch: bool }
+    struct Options { dir: PathBuf, default: bool, desktop: bool, startup: bool, launch: bool, update: bool, hidden: bool }
 
     impl Options {
         fn new() -> Self {
             let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
             // Updating: stay where it was installed.
-            let was = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).open_subkey(UNINSTALL).ok().and_then(|k| k.get_value::<String, _>("InstallLocation").ok()).map(PathBuf::from);
-            Options { dir: was.filter(|p| p.is_dir()).unwrap_or_else(|| base.join("Programs").join("RSExplorer")), default: true, desktop: true, startup: false, launch: true }
+            let was = integration::installed_at();
+            Options { dir: was.filter(|p| p.is_dir()).unwrap_or_else(|| base.join("Programs").join("RSExplorer")), default: true, desktop: true, startup: false, launch: true, update: false, hidden: false }
         }
     }
 
@@ -68,6 +70,16 @@ mod win {
         std::fs::write(&tmp, APP)?;
         std::fs::rename(&tmp, &exe)?;
 
+        let size = APP.len() as u32 / 1024;
+        if o.update {
+            if integration::installed_at().is_some_and(|d| d == o.dir) {
+                let (k, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).create_subkey(UNINSTALL)?;
+                k.set_value("DisplayVersion", &VERSION)?;
+                k.set_value("EstimatedSize", &size)?;
+            }
+            return Ok(());
+        }
+
         let [start, desktop] = integration::shortcuts();
         if let Some(s) = start { shortcut(&s, &exe).map_err(io::Error::other)?; }
         if let Some(d) = desktop.filter(|_| o.desktop) { shortcut(&d, &exe).map_err(io::Error::other)?; }
@@ -81,11 +93,11 @@ mod win {
             ("DisplayName", "RSExplorer".to_string()), ("DisplayVersion", VERSION.into()), ("Publisher", "RSExplorer".into()), ("DisplayIcon", format!("{},0", exe.display())),
             ("InstallLocation", o.dir.display().to_string()), ("UninstallString", format!("{quoted} --uninstall")), ("QuietUninstallString", format!("{quoted} --uninstall --silent")),
         ] { k.set_value(n, &v)?; }
-        for (n, v) in [("EstimatedSize", APP.len() as u32 / 1024), ("NoModify", 1), ("NoRepair", 1)] { k.set_value(n, &v)?; }
+        for (n, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] { k.set_value(n, &v)?; }
         Ok(())
     }
 
-    fn launch(o: &Options) { let _ = Command::new(o.dir.join(EXE)).current_dir(&o.dir).spawn(); }
+    fn launch(o: &Options) { let _ = Command::new(o.dir.join(EXE)).args(o.hidden.then_some("--hidden")).current_dir(&o.dir).spawn(); }
     fn message(text: &str) { unsafe { MessageBoxW(None, &HSTRING::from(text), w!("RSExplorer Setup"), MB_OK | MB_ICONERROR); } }
 
     pub fn main() {
@@ -93,14 +105,18 @@ mod win {
         let mut silent = false;
         for a in std::env::args().skip(1) {
             match a.as_str() {
-                "--silent" => silent = true, "--no-default" => o.default = false, "--no-desktop" => o.desktop = false, "--startup" => o.startup = true, "--no-launch" => o.launch = false,
+                "--silent" => silent = true, "--no-default" => o.default = false, "--no-desktop" => o.desktop = false, "--startup" => o.startup = true, "--no-launch" => o.launch = false, "--update" => o.update = true, "--hidden" => o.hidden = true,
                 _ => if let Some(d) = a.strip_prefix("--dir=") { o.dir = d.into(); }
             }
         }
         if silent {
             match install(&o) {
                 Ok(()) => if o.launch { launch(&o) },
-                Err(e) => { let _ = std::fs::write(std::env::temp_dir().join("rsexplorer-setup.log"), e.to_string()); std::process::exit(1) }
+                Err(e) => { let _ = std::fs::write(std::env::temp_dir().join("rsexplorer-setup.log"), e.to_string());
+                    // The old version is still there and was closed for this.
+                    if o.update && o.launch { launch(&o); }
+                    std::process::exit(1)
+                }
             }
             return;
         }

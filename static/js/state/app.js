@@ -5,6 +5,7 @@ import { baseName, debounce, isInside, samePath, stored, uid } from '../lib/util
 import { Pane } from './pane.js';
 import { Ops } from './ops.js';
 import { media } from './media.js';
+import { NewsDialog } from '../ui/news.js';
 
 const DEFAULTS = {
   theme: 'system', accent: 'cobalt', density: 'comfortable',
@@ -14,7 +15,7 @@ const DEFAULTS = {
   colW: { mtime: 160, ctime: 160, type: 140, size: 96, loc: 260 },
   sidebarOpen: true, sidebarW: 248, detailsOpen: true, detailsW: 328,
   pins: null, recents: [], recentsOpen: false, tabs: [], activeTab: 0, split: false, splitPath: null, treeOpen: [],
-  searchHistory: [], openInside: true, autoplay: true, closeToTray: true, hotkey: true, trayHint: false,
+  searchHistory: [], openInside: true, autoplay: true, closeToTray: true, hotkey: true, trayHint: false, autoUpdate: true,
 };
 
 // What a window has open. Only the first window saves it, to be restored at the next start.
@@ -32,7 +33,7 @@ class App extends Emitter {
     this.primary = !this.init0.secondary;
     this._dirty = new Set();
     this.drives = []; this.places = []; this.home = null; this.platform = 'windows'; this.sep = '\\';
-    this.index = null; this.appInfo = null; this.apps = []; this.maximized = false;
+    this.index = null; this.appInfo = null; this.update = null; this.apps = []; this.maximized = false;
 
     this.tabs = []; this.activeTab = null; this.paneB = null; this.side = 'a'; this.closedTabs = [];
     this.clipboard = null;           // { mode: 'copy' | 'cut', paths }
@@ -71,6 +72,7 @@ class App extends Emitter {
       this._dirty.add('pins');
     }
     await this.pollIndex(true);
+    this.loadUpdate();
     get('/api/app').then((i) => { this.appInfo = i; this.emit(); }).catch(() => {});
 
     if (!this.primary) Object.assign(this.settings, { tabs: [this.init0.path || null], activeTab: 0, split: false });
@@ -122,6 +124,7 @@ class App extends Emitter {
         this.layoutChanged();
         break;
       case 'settings': this.syncSettings(); break;
+      case 'update': this.loadUpdate(); break;
       case 'searchFor': this.closePalette(); this.closeQuickLook(); this.pane.openSearch({ q: m.q, scope: 'all', base: this.pane.cwd, run: true }); break;
       case 'addTab': {
         const t = this.newTab(m.path);
@@ -136,6 +139,28 @@ class App extends Emitter {
       case 'hotkey': if (!m.on && this.settings.hotkey) this.toast('Ctrl+Alt+Space is used by another program', { kind: 'error' }); break;
       default:
     }
+  }
+
+  /* --------------------------------- updates -------------------------------- */
+
+  async loadUpdate() {
+    try { this.update = await get('/api/update'); } catch (_) { return; }
+    const n = this.update.news;
+    if (this.primary && n && !n.seen && !this._told) { this._told = true; this.showNews(); }
+    this.emit();
+  }
+  /** What changed, after an update went in by itself. */
+  async showNews() {
+    await this.custom((close) => NewsDialog({ close }), { width: 520 });
+    try { this.update = await post('/api/update/seen'); } catch (_) { /* shown again next time */ }
+  }
+  async checkUpdate() { try { this.update = await post('/api/update/check'); this.emit(); } catch (e) { this.toast(e.message, { kind: 'error' }); } }
+  async installUpdate() {
+    if (this.updating) return;
+    this.updating = true; this.emit();
+    // The installer closes this window. Still here after a while means it did not work.
+    setTimeout(() => { this.updating = false; this.emit(); }, 30000);
+    try { await post('/api/update/install'); } catch (e) { this.updating = false; this.toast(e.message, { kind: 'error' }); this.emit(); }
   }
 
   /** Close button: keeps running in the tray unless the user turned that off. */

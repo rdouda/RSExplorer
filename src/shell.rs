@@ -95,6 +95,8 @@ struct Win {
     was_max: bool,
     /// Sound or video is running, so a hidden window must be left awake.
     playing: bool,
+    /// The player holds something, even if paused: a restart would lose it.
+    queued: bool,
     /// The page asks to be shown once it has drawn; this is only the fallback.
     show_at: Option<Instant>,
 }
@@ -147,11 +149,7 @@ struct Shell {
     last: u32,
 }
 
-fn setting(st: &St, key: &str) -> Value {
-    open_db(&st.db_path).ok()
-        .and_then(|c| c.query_row("SELECT value FROM kv WHERE key = 'settings'", [], |r| r.get::<_, String>(0)).ok())
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok()).map(|v| v[key].clone()).unwrap_or(Value::Null)
-}
+fn setting(st: &St, key: &str) -> Value { crate::common::setting(&st.db_path, key) }
 
 fn icon() -> Option<Icon> { Icon::from_resource(1, None).ok() }
 
@@ -172,7 +170,7 @@ impl Shell {
 
         self.next += 1;
         self.last = id;
-        self.wins.push(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
+        self.wins.push(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, queued: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
         Ok(())
     }
 
@@ -232,7 +230,7 @@ impl Shell {
         let id = self.next;
         let view = self.web_view(&window, id, Some(json!({ "quick": true })))?;
         self.next += 1;
-        self.quick = Some(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
+        self.quick = Some(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, queued: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
         Ok(())
     }
 
@@ -310,7 +308,7 @@ impl Shell {
         } else if self.close_to_tray {
             self.wins[i].hide();
         } else {
-            self.quit();
+            self.leave();
         }
     }
 
@@ -333,6 +331,12 @@ impl Shell {
             if on { self.hotkey = RegisterHotKey(None, HOTKEY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok(); }
             else { let _ = UnregisterHotKey(None, HOTKEY); self.hotkey = false; }
         }
+    }
+
+    /// The user quits. An update that is ready goes in now, while nobody needs the app.
+    fn leave(&mut self) -> ! {
+        crate::update::install_on_quit(&self.st);
+        self.quit()
     }
 
     fn quit(&mut self) -> ! {
@@ -394,7 +398,7 @@ impl Shell {
             "min" => w.window.set_minimized(true),
             "max" => w.window.set_maximized(!w.window.is_maximized()),
             "close" => self.close(i),
-            "quit" => self.quit(),
+            "quit" => self.leave(),
             "newWindow" => { self.last = id; self.another(target, None, m.clone()); }
             "tearOff" => self.drop_tab(target, i, &m),
             "resize" => {
@@ -406,7 +410,7 @@ impl Shell {
                 w.page(json!({ "type": "dragEnd", "dropped": done }));
             }
             "menu" => { sys::shell_menu(w.window.hwnd(), &paths()); w.page(json!({ "type": "menuDone" })); }
-            "playing" => { w.playing = m["on"].as_bool().unwrap_or(false); w.rest(); }
+            "playing" => { w.playing = m["on"].as_bool().unwrap_or(false); w.queued = m["queued"].as_bool().unwrap_or(false); w.rest(); }
             "tray" => self.set_tray(m["on"].as_bool().unwrap_or(true)),
             "hotkey" => {
                 self.set_hotkey(m["on"].as_bool().unwrap_or(true));
@@ -444,7 +448,7 @@ pub fn run(st: St, url: String, args: app::Args, rt: tokio::runtime::Runtime, lo
         let _ = st.ui.set(Box::new(move |e| { let _ = p.lock().unwrap().send_event(e); }));
         let p = std::sync::Mutex::new(proxy.clone());
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
-            let _ = p.lock().unwrap().send_event(match e.id.0.as_str() { "quit" => UiEvent::Quit, "search" => UiEvent::Search, _ => UiEvent::Show });
+            let _ = p.lock().unwrap().send_event(match e.id.0.as_str() { "quit" => UiEvent::Leave, "search" => UiEvent::Search, _ => UiEvent::Show });
         })));
         let p = std::sync::Mutex::new(proxy.clone());
         TrayIconEvent::set_event_handler(Some(move |e| if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
@@ -499,7 +503,13 @@ pub fn run(st: St, url: String, args: app::Args, rt: tokio::runtime::Runtime, lo
                 UiEvent::FullScreen(id, on) => if let Some(i) = sh.index(id) { sh.wins[i].window.set_fullscreen(on.then_some(tao::window::Fullscreen::Borderless(None))) },
                 UiEvent::SettingsChanged => if sh.wins.len() > 1 { for w in &mut sh.wins { w.page(json!({ "type": "settings" })); } },
                 UiEvent::IntegrationChanged => refresh_win_e(),
+                UiEvent::UpdateChanged => for w in &mut sh.wins { w.page(json!({ "type": "update" })); },
+                UiEvent::UpdateIfIdle => {
+                    let away = sh.wins.iter().chain(sh.quick.as_ref()).all(|w| !w.window.is_visible() && !w.queued && w.show_at.is_none());
+                    if away { crate::update::install_in_tray(&sh.st); }
+                }
                 UiEvent::Quit => sh.quit(),
+                UiEvent::Leave => sh.leave(),
             },
             Event::WindowEvent { window_id, event, .. } => {
                 if sh.quick.as_ref().is_some_and(|q| q.window.id() == window_id) {

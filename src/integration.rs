@@ -92,6 +92,9 @@ pub fn set(key: &str, on: bool) -> io::Result<()> { apply(key, on, &std::env::cu
 pub const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RSExplorer";
 pub const EXE: &str = "RSExplorer.exe";
 
+/// The folder the installer put the app in.
+pub fn installed_at() -> Option<std::path::PathBuf> { text(UNINSTALL, "InstallLocation").map(Into::into) }
+
 /// (Start menu, desktop) shortcut locations; follows folders the user has moved.
 pub fn shortcuts() -> [Option<std::path::PathBuf>; 2] {
     let at = |v: &str| text(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders", v).map(|p| Path::new(&p).join("RSExplorer.lnk"));

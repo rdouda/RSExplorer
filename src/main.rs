@@ -19,6 +19,7 @@ mod server;
 #[cfg(windows)]
 mod shell;
 mod sys;
+mod update;
 
 use common::*;
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -47,6 +48,7 @@ fn init_state(dir: PathBuf, token: String) -> Result<AppState, String> {
         thumb_gate: tokio::sync::Semaphore::new(4),
         token,
         ui: Default::default(),
+        update: Default::default(),
     })
 }
 
@@ -114,6 +116,8 @@ fn main() {
         let st = state.clone();
         state.idx.start(move || if let Ok(c) = open_db(&st.db_path) { analyze::record_history(&st.idx.read(), &c); });
     }
+
+    update::start(state.clone());
 
     let url = format!("http://127.0.0.1:{port}/?k={}", state.token);
     #[cfg(windows)]

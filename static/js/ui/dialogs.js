@@ -193,6 +193,19 @@ function Switch({ on, onChange, label, desc }) {
 const ACCENTS = [['cobalt', 'Cobalt'], ['teal', 'Teal'], ['violet', 'Violet'], ['rose', 'Rose'], ['amber', 'Amber'], ['green', 'Green'], ['graphite', 'Graphite']];
 const ACCENT_SW = { cobalt: 'oklch(.55 .19 262)', teal: 'oklch(.55 .12 192)', violet: 'oklch(.55 .18 300)', rose: 'oklch(.58 .2 8)', amber: 'oklch(.62 .15 62)', green: 'oklch(.55 .14 150)', graphite: 'oklch(.45 .02 260)' };
 
+function Updates() {
+  const u = app.update;
+  if (!u?.supported) return null;
+  const busy = u.phase === 'checking' || u.phase === 'downloading';
+  const text = { idle: 'Not checked yet', checking: 'Checking…', downloading: `Downloading ${u.version}…`, current: `Up to date, checked ${relTime(u.checkedAt)}`,
+    ready: u.failedBefore ? `Version ${u.version} did not install last time` : app.settings.autoUpdate ? `Version ${u.version} goes in when you close the window` : `Version ${u.version} is ready`, failed: u.error }[u.phase];
+  return html`<div class="upd-row"><span role="status">${text}</span>${u.phase === 'ready'
+    ? html`<button class="btn primary" disabled=${app.updating} onClick=${() => app.installUpdate()}>${app.updating ? 'Updating…' : 'Update now'}</button>`
+    : html`<button class="btn" disabled=${busy} onClick=${() => app.checkUpdate()}>Check for updates</button>`}</div>
+    ${u.news && html`<p class="set-p"><button class="link" onClick=${() => app.showNews()}>What changed in this version</button></p>`}
+    <${Switch} label="Update automatically" desc="Downloads new versions from GitHub and installs them while the window is closed and the player is empty. You see what changed next time." on=${app.settings.autoUpdate} onChange=${(v) => app.setSettings({ autoUpdate: v })} />`;
+}
+
 function Settings({ close }) {
   useEmit(app);
   const [tab, setTab] = useState('look');
@@ -237,6 +250,7 @@ function Settings({ close }) {
           <${Switch} label="Pause background updates" desc="Search keeps working with what is already known. Turns itself off when you restart." on=${ix.paused} onChange=${(v) => app.pauseIndex(v)} />`}
         ${tab === 'about' && html`
           <div class="about"><img src="/icon.png" width="56" height="56" alt="" /><div><b>RSExplorer</b><span>Version ${info?.version || ''}</span></div></div>
+          <${Updates} />
           <p class="set-p">Your files, searches and settings stay on this PC.</p>
           <button class="btn" onClick=${() => { close(null); setTimeout(() => app.custom((c) => ShortcutsDialog({ close: c }), { width: 640 }), 0); }}><${Icon} n="keyboard" /> Keyboard shortcuts</button>`}
       </div>

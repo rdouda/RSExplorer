@@ -1,6 +1,6 @@
 //! The local web server: embedded UI, request guard and routes.
 
-use crate::{analyze, app, browse, cleanup, common::*, files, indexer, ops, search};
+use crate::{analyze, app, browse, cleanup, common::*, files, indexer, ops, search, update};
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{header, HeaderMap, Method, StatusCode, Uri},
@@ -141,6 +141,10 @@ pub fn router(state: St, port: u16) -> Router {
         .route("/app/integration", post(app::set_integration))
         .route("/app/show", post(app::show))
         .route("/app/quit", post(app::quit))
+        .route("/update", get(update::status))
+        .route("/update/check", post(update::check_now))
+        .route("/update/seen", post(update::seen))
+        .route("/update/install", post(update::install_now))
         .layer(CompressionLayer::new());
 
     // Media and downloads are streamed as-is (Range requests, progress, no re-compression).

@@ -71,7 +71,10 @@ pub enum UiEvent {
     Show,
     /// The program was started again: a new window, or the given path.
     Launch(Option<String>),
+    /// Close now: the installer or uninstaller is waiting.
     Quit,
+    /// The user chose Quit.
+    Leave,
     /// Win+E: show or put away the small launcher window.
     Quick,
     /// Raw message from the page in a window.
@@ -84,6 +87,10 @@ pub enum UiEvent {
     SettingsChanged,
     /// "Open folders with RSExplorer" may have been turned on or off.
     IntegrationChanged,
+    /// There is news about an update.
+    UpdateChanged,
+    /// An update may go in now if nobody is using the app.
+    UpdateIfIdle,
 }
 pub type UiSender = Box<dyn Fn(UiEvent) + Send + Sync>;
 
@@ -97,6 +104,7 @@ pub struct AppState {
     /// Secret of this run; every request must carry it.
     pub token: String,
     pub ui: std::sync::OnceLock<UiSender>,
+    pub update: crate::update::Updater,
 }
 
 impl AppState {
@@ -115,6 +123,13 @@ pub fn open_db(path: &Path) -> rusqlite::Result<Connection> {
     conn.busy_timeout(Duration::from_secs(15))?;
     conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;")?;
     Ok(conn)
+}
+
+/// One of the user's settings, or null when it was never changed.
+pub fn setting(db: &Path, key: &str) -> Value {
+    open_db(db).ok()
+        .and_then(|c| c.query_row("SELECT value FROM kv WHERE key = 'settings'", [], |r| r.get::<_, String>(0)).ok())
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok()).map(|v| v[key].clone()).unwrap_or(Value::Null)
 }
 
 /// Settings, labels and history. The file index itself lives in memory (`fsindex.rs`).
@@ -536,6 +551,8 @@ impl Jobs {
     pub fn snapshot(&self) -> Vec<Value> {
         self.list.lock().unwrap().iter().map(|j| j.json()).collect()
     }
+
+    pub fn running(&self) -> bool { self.list.lock().unwrap().iter().any(|j| j.state.load(Ordering::SeqCst) == J_RUNNING) }
 
     pub fn clear_finished(&self) {
         self.list.lock().unwrap().retain(|j| j.state.load(Ordering::SeqCst) == J_RUNNING);
