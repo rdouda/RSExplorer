@@ -136,7 +136,7 @@ installer/        RSExplorer-Setup.exe
 ### Releasing
 
 1. Set the new version in `Cargo.toml` and `installer/Cargo.toml`, and describe it in `CHANGELOG.md`.
-2. Commit, then `git tag v1.0.6` and `git push origin main v1.0.6`.
+2. Commit, then `git tag v1.0.7` and `git push origin main v1.0.7`.
 
 GitHub tests, builds and publishes it (`.github/workflows/release.yml`).
 

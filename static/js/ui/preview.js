@@ -6,7 +6,7 @@ import { ArchiveView } from './archive.js';
 import { Player, Cover } from './player.js';
 import { media, playable } from '../state/media.js';
 import { useEmit } from '../lib/store.js';
-import { highlight } from '../lib/highlight.js';
+import { highlight, languageOf } from '../lib/highlight.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { clamp, cls, fmtBytes, fmtDuration, parentPath, plural } from '../lib/util.js';
 
@@ -92,9 +92,9 @@ export function ImageViewer({ src, alt, onSize }) {
 
 /* -------------------------------------- text ------------------------------------- */
 
-function CodeBlock({ code, ext }) {
+function CodeBlock({ code, ext, name }) {
   const lines = useMemo(() => code.split('\n').length, [code]);
-  const body = useMemo(() => highlight(code, ext), [code, ext]);
+  const body = useMemo(() => highlight(code, languageOf(name, ext, code)), [code, ext, name]);
   const nums = useMemo(() => Array.from({ length: Math.min(lines, 50000) }, (_, i) => i + 1).join('\n'), [lines]);
   return html`<div class="code"><pre class="ln" aria-hidden="true">${nums}</pre><pre class="src"><code dangerouslySetInnerHTML=${{ __html: body }}></code></pre></div>`;
 }
@@ -122,7 +122,7 @@ function TextPreview({ e, large, onMeta }) {
   }
   return html`<div class=${cls('pv-text', large && 'large')}>
     ${k === 'markdown' && large && html`<button class="btn sm md-toggle" onClick=${() => setRaw(false)}>View rendered</button>`}
-    <${CodeBlock} code=${content} ext=${k === 'json' ? 'json' : e.ext} />
+    <${CodeBlock} code=${content} ext=${k === 'json' ? 'json' : e.ext} name=${e.name} />
     ${d.truncated && html`<div class="pv-note">Showing the first ${fmtBytes(max)} of ${fmtBytes(d.size)}</div>`}
   </div>`;
 }

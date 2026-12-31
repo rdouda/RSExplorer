@@ -1,8 +1,9 @@
-import { html, useEffect, useRef, useState } from '/vendor/preact.js';
+import { html, useEffect, useLayoutEffect, useRef, useState } from '/vendor/preact.js';
 import { app } from '../state/app.js';
 import { get, post } from '../lib/api.js';
 import { native } from '../lib/native.js';
 import { useEmit } from '../lib/store.js';
+import { highlightLines, languageName, languageOf, MAX_HIGHLIGHT } from '../lib/highlight.js';
 import { previewKind, EntryIcon, Icon } from '../lib/icons.js';
 import { baseName, cls, collator, parentPath, plural, samePath, stored } from '../lib/util.js';
 import { clearPreviews } from './preview.js';
@@ -29,7 +30,7 @@ export async function openEditor(e) {
     if (app.editor && !(await settle(app.editor))) return;
     app.closeQuickLook();
     const text = d.content.replace(/\r\n?/g, '\n');
-    app.editor = { e, text, saved: text, encoding: d.encoding, version: d.version, ...lineEnds(d.content), dirty: false, busy: false };
+    app.editor = { e, text, saved: text, lang: languageOf(e.name, e.ext, text), encoding: d.encoding, version: d.version, ...lineEnds(d.content), dirty: false, busy: false };
     app.emit();
   } catch (x) { app.toast(x.message, { kind: 'error' }); }
 }
@@ -97,6 +98,19 @@ export async function closeEditor() {
   return true;
 }
 
+/** Draws the coloured copy under the text box, touching only the lines that changed. */
+function paint(layer, lines) {
+  const old = layer.lines || [];
+  let a = 0, b = 0;
+  while (a < old.length && a < lines.length && old[a] === lines[a]) a++;
+  while (b < old.length - a && b < lines.length - a && old[old.length - 1 - b] === lines[lines.length - 1 - b]) b++;
+  for (let i = old.length - b - a; i > 0; i--) layer.children[a].remove();
+  const made = document.createElement('template');
+  made.innerHTML = lines.slice(a, lines.length - b).map((l) => `<div>${l || '<br>'}</div>`).join('');
+  layer.insertBefore(made.content, layer.children[a] || null);
+  layer.lines = lines;
+}
+
 /** The folder of the open file: its text files one click away, and the folders around it. */
 function Files({ ed }) {
   const home = parentPath(ed.e.path);
@@ -134,11 +148,17 @@ export function Editor() {
   useEmit(app);
   const ed = app.editor;
   const box = useRef(null);
+  const layer = useRef(null);
   const [wrap, setWrap] = useState(stored.get('fx:wrap', true));
   const [side, setSide] = useState(stored.get('fx:edfiles', true));
   const [pos, setPos] = useState([1, 1]);
   useTabsClose(!!ed, closeEditor);
-  useEffect(() => { if (!ed) return; const t = box.current; t.value = ed.text; t.focus(); t.setSelectionRange(0, 0); t.scrollTop = 0; setPos([1, 1]); }, [ed]);
+  const coloured = !!ed?.lang && ed.text.length <= MAX_HIGHLIGHT;
+  // The colours move with the text box; a transform, unlike scrolling, is never cut short.
+  const follow = () => { const t = box.current, l = layer.current; if (l) l.style.transform = `translate(${-t.scrollLeft}px, ${-t.scrollTop}px)`; };
+  const colour = () => { if (layer.current) { paint(layer.current, highlightLines(ed.text, ed.lang)); follow(); } };
+  useLayoutEffect(() => { if (!ed) return; const t = box.current; t.value = ed.text; t.focus(); t.setSelectionRange(0, 0); t.scrollTop = 0; t.scrollLeft = 0; setPos([1, 1]); }, [ed]);
+  useLayoutEffect(colour, [ed, coloured, wrap]);
   useEffect(() => {
     if (!ed) return;
     const key = (ev) => {
@@ -154,7 +174,7 @@ export function Editor() {
   }, [ed]);
   if (!ed) return null;
   const where = () => { const t = box.current; if (!t) return; const s = t.value.slice(0, t.selectionStart); const nl = s.lastIndexOf('\n'); setPos([s.split('\n').length, s.length - nl]); };
-  const input = (ev) => { ed.text = ev.currentTarget.value; setDirty(ed, ed.text !== ed.saved); where(); };
+  const input = (ev) => { ed.text = ev.currentTarget.value; setDirty(ed, ed.text !== ed.saved); where(); if (ed.text.length <= MAX_HIGHLIGHT) colour(); };
   const lines = ed.eol === '\r\n' ? 'Windows line endings' : 'Unix line endings';
   return html`<div class="ql-scrim ed-scrim" onMouseDown=${(ev) => { if (ev.target === ev.currentTarget) closeEditor(); }}><div class="ql ed" role="dialog" aria-label=${`Editing ${ed.e.name}`}>
     <header class="ql-head"><button class=${cls('tb', side && 'on')} aria-pressed=${side} title="Files in this folder" aria-label="Files in this folder" onClick=${() => { stored.set('fx:edfiles', !side); setSide(!side); }}><${Icon} n="sidebar" /></button><${EntryIcon} e=${ed.e} size=${22} />
@@ -162,8 +182,10 @@ export function Editor() {
       <button class=${cls('tb', wrap && 'on')} aria-pressed=${wrap} title="Wrap long lines" onClick=${() => { stored.set('fx:wrap', !wrap); setWrap(!wrap); }}>Wrap</button>
       <button class="btn primary" title="Save (Ctrl+S)" disabled=${!ed.dirty || ed.busy} onClick=${() => save(ed)}>${ed.busy ? 'Saving…' : 'Save'}</button>
       <button class="tb" title="Close (Esc)" aria-label="Close" onClick=${closeEditor}><${Icon} n="close" /></button></header>
-    <div class="ed-main">${side && html`<${Files} ed=${ed} />`}<textarea ref=${box} class=${cls('ed-text', !wrap && 'nowrap')} aria-label="Text" spellcheck="false" wrap=${wrap ? 'soft' : 'off'} onInput=${input} onKeyUp=${where} onClick=${where}></textarea></div>
-    <footer class="ql-foot ed-foot"><span role="status">${ed.dirty ? 'Not saved' : 'Saved'}</span><span>Line ${pos[0]}, column ${pos[1]}</span><span>${plural(ed.text.split('\n').length, 'line')}</span><span>${ed.encoding}</span>
+    <div class="ed-main">${side && html`<${Files} ed=${ed} />`}<div class=${cls('ed-code', coloured && 'coloured', !wrap && 'nowrap')}>
+      ${coloured && html`<div class="ed-under" aria-hidden="true"><div class="ed-lines" ref=${layer}></div></div>`}
+      <textarea key="text" ref=${box} class="ed-text" aria-label="Text" spellcheck="false" wrap=${wrap ? 'soft' : 'off'} onInput=${input} onKeyUp=${where} onClick=${where} onScroll=${follow}></textarea></div></div>
+    <footer class="ql-foot ed-foot"><span role="status">${ed.dirty ? 'Not saved' : 'Saved'}</span><span>Line ${pos[0]}, column ${pos[1]}</span><span>${plural(ed.text.split('\n').length, 'line')}</span><span>${ed.encoding}</span><span>${languageName(ed.lang)}${ed.lang && !coloured ? ', too long to colour' : ''}</span>
       <span>${ed.mixed ? `Mixed line endings, saved as ${lines}` : lines}</span></footer>
   </div></div>`;
 }

@@ -2,6 +2,11 @@
 
 The section of a version becomes its release notes, and RSExplorer shows it after updating.
 
+## 1.0.7
+
+- The text editor colours code: JavaScript, TypeScript, Python, C, C++, C#, Java, Kotlin, Go, Rust, Swift, PHP, Ruby, Lua, shell, PowerShell, SQL, HTML, CSS, JSON, YAML, TOML, Markdown, Dockerfile, Makefile and many more. The language shows at the bottom of the window. Very long files stay plain.
+- Previews colour the same languages, and comments and strings that run over several lines are now coloured to their end.
+
 ## 1.0.6
 
 - Split view has tabs on both sides. Drag tabs from one side to the other, along the strip to reorder them, or to the left or right edge to split the window. Drop a folder on a strip to open it there.
