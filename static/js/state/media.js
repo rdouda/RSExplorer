@@ -37,6 +37,8 @@ class Media extends Emitter {
     this.paused = true; this.t = 0; this.d = 0; this.buf = 0;
     this.failed = false; this.resumed = 0;
     this._auto = false; this._misses = 0; this._saved = 0;
+    this._want = false;       // meant to be playing, even if the file stopped coming
+    this._retried = false; this._back = 0;
     Object.assign(this, { volume: 0.8, muted: false }, (({ v, m }) => ({ volume: v ?? 0.8, muted: !!m }))(stored.get('fx:volume', {})));
     Object.assign(this, { shuffle: false, repeat: 'off', rate: 1 }, stored.get('fx:play', {}));
 
@@ -51,9 +53,9 @@ class Media extends Emitter {
     document.body.appendChild(this._park);
 
     el.addEventListener('loadedmetadata', () => this._loaded());
-    el.addEventListener('error', () => { if (this.current && el.getAttribute('src')) this._fell(); });
-    el.addEventListener('play', () => { this.paused = false; this._state(); });
-    el.addEventListener('pause', () => { this.paused = true; this._remember(); this._state(); });
+    el.addEventListener('error', () => { if (this.current && el.getAttribute('src') && !this._reconnect()) this._fell(); });
+    el.addEventListener('play', () => { this.paused = false; this._want = true; this._state(); });
+    el.addEventListener('pause', () => { this.paused = true; if (!el.error) this._want = false; this._remember(); this._state(); });
     el.addEventListener('ended', () => { if (this.repeat === 'one') { el.currentTime = 0; this.resume(); } else this._advance(1, true); });
     el.addEventListener('timeupdate', () => this._tick());
     window.addEventListener('pagehide', () => this._remember());
@@ -183,7 +185,7 @@ class Media extends Emitter {
     const old = this.current;
     this._remember();
     this.current = entry;
-    this.tags = {}; this.t = this.d = this.buf = 0; this.failed = false; this.resumed = 0; this._saved = 0;
+    this.tags = {}; this.t = this.d = this.buf = 0; this.failed = false; this.resumed = 0; this._saved = 0; this._retried = false; this._back = 0;
     this.el.src = rawUrl(entry.path);
     this.el.playbackRate = this.el.defaultPlaybackRate = this.rate;
     if (play) this.resume();
@@ -214,6 +216,7 @@ class Media extends Emitter {
     if (previewKind(e) === 'video' && !el.videoWidth) return this._fell();
     this._misses = 0;
     this.d = el.duration;
+    if (this._back) { el.currentTime = this._back; this._back = 0; this.emit(); return; }
     const at = stored.get(WATCHED, {})[e.path];
     if (at && at < el.duration - 10) {
       el.currentTime = at;
@@ -221,6 +224,19 @@ class Media extends Emitter {
       setTimeout(() => { if (this.current === e) { this.resumed = 0; this.emit(); } }, 5000);
     }
     this.emit();
+  }
+
+  /** A file that already played is fine: only its stream broke. Opens it again, once, at the same place. */
+  _reconnect() {
+    const el = this.el;
+    if (el.error?.code !== MediaError.MEDIA_ERR_NETWORK || !this.d || this._retried) return false;
+    this._retried = true;
+    this._back = this.t;
+    const play = this._want;
+    el.src = rawUrl(this.current.path);
+    el.playbackRate = el.defaultPlaybackRate = this.rate;
+    if (play) this.resume();
+    return true;
   }
 
   /** It cannot be played. Said in the preview if that is open, otherwise skipped. */
@@ -238,6 +254,8 @@ class Media extends Emitter {
     const el = this.el;
     let buf = 0;
     for (let i = 0; i < el.buffered.length; i++) if (el.buffered.start(i) <= el.currentTime) buf = Math.max(buf, el.buffered.end(i));
+    if (this._back) return;   // reopening: still at the start
+    if (!el.paused && el.currentTime > this.t) this._retried = false;
     this.t = el.currentTime; this.buf = buf;
     if (Math.abs(this.t - this._saved) > 10) this._remember();
     this.emit();
@@ -253,7 +271,7 @@ class Media extends Emitter {
 
   _state() {
     // The window must not be put to sleep while it plays in the tray.
-    native('playing', { on: !this.paused && !!this.current });
+    native('playing', { on: !this.paused && !!this.current, queued: !!this.current });
     if (navigator.mediaSession) navigator.mediaSession.playbackState = !this.current ? 'none' : this.paused ? 'paused' : 'playing';
     if (!this.current && navigator.mediaSession) navigator.mediaSession.metadata = null;
     this.emit();

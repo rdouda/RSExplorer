@@ -229,6 +229,8 @@ impl Indexer {
         }
     }
 
+    /// Never take this lock twice on one thread, or another lock while holding it: a writer that
+    /// arrives in between makes both wait forever.
     pub fn read(&self) -> std::sync::RwLockReadGuard<'_, Index> { self.ix.read().unwrap_or_else(|e| e.into_inner()) }
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Index> { self.ix.write().unwrap_or_else(|e| e.into_inner()) }
 
@@ -366,7 +368,7 @@ impl Indexer {
                 if *until > now { self.mark(dir.clone(), *until - now); continue; }
             }
             let path = display_path(dir);
-            let hit = self.read().nearest(&path).map(|(id, exact)| (id, exact, self.read_flags(id)));
+            let hit = { let ix = self.read(); ix.nearest(&path).map(|(id, exact)| (id, exact, ix.nodes[id as usize].flags)) };
             match hit {
                 Some((id, true, f)) if f & OPAQUE == 0 => {
                     let cost = self.visit(&Cold { id, path: path.clone(), urgent: f & NOISE == 0 }, false, cold, pacer);
@@ -386,8 +388,6 @@ impl Indexer {
         if cool.len() > 4096 { cool.retain(|_, t| *t > now); }
         !ready.is_empty()
     }
-
-    fn read_flags(&self, id: u32) -> u8 { self.read().nodes[id as usize].flags }
 
     /// Adds drives that appeared, forgets the ones that were unplugged.
     fn refresh_drives(self: &std::sync::Arc<Self>) -> Vec<String> {
@@ -516,10 +516,16 @@ impl Indexer {
     }
 
     pub fn status(&self) -> Value {
-        let ix = self.read();
+        // The other locks are let go before the index is read: `refresh_drives` holds the
+        // drives while it waits to write the index.
+        let (used, live) = {
+            let drives = self.drives.lock().unwrap();
+            let used: u64 = drives.values().map(|d| d.total.saturating_sub(d.free)).sum();
+            (used, drives.values().filter(|d| !d.external).map(|d| d.mount.clone()).collect::<HashSet<String>>())
+        };
+        let current = self.current.lock().unwrap().clone();
         let phase = self.phase.load(Relaxed);
-        let drives = self.drives.lock().unwrap();
-        let used: u64 = drives.values().map(|d| d.total.saturating_sub(d.free)).sum();
+        let ix = self.read();
         let bytes: u64 = ix.roots.iter().map(|r| ix.nodes[*r as usize].size).sum();
         let known_dirs: u64 = ix.roots.iter().map(|r| ix.nodes[*r as usize].dirs as u64).sum();
         let progress = match phase {
@@ -540,24 +546,25 @@ impl Indexer {
             "bytes": bytes,
             "ready": self.finished_at.load(Relaxed) != 0,
             "finishedAt": self.finished_at.load(Relaxed),
-            "current": self.current.lock().unwrap().clone(),
+            "current": current,
             "memory": ix.memory(),
             "rev": ix.rev,
             "roots": ix.roots.iter().map(|r| json!({
                 "path": ix.name(*r), "files": ix.nodes[*r as usize].files, "size": ix.nodes[*r as usize].size,
-                "live": drives.get(ix.name(*r)).is_some_and(|d| !d.external),
+                "live": live.contains(ix.name(*r)),
             })).collect::<Vec<_>>(),
         })
     }
 }
 
-pub async fn status(State(st): State<St>) -> Json<Value> { Json(st.idx.status()) }
+/// Waits for the index off the server's own threads, so a busy index cannot stall other requests.
+pub async fn status(State(st): State<St>) -> ApiResult<Json<Value>> { blocking(move || Ok(Json(st.idx.status()))).await }
 
 #[derive(serde::Deserialize)]
 pub struct PauseReq { paused: bool }
-pub async fn pause(State(st): State<St>, Json(req): Json<PauseReq>) -> Json<Value> {
+pub async fn pause(State(st): State<St>, Json(req): Json<PauseReq>) -> ApiResult<Json<Value>> {
     st.idx.user_paused.store(req.paused, Relaxed);
-    Json(st.idx.status())
+    blocking(move || Ok(Json(st.idx.status()))).await
 }
 
 /* ------------------------------------ watching ---------------------------------- */
@@ -625,6 +632,36 @@ mod tests {
         assert!(is_system_file("C:\\", "pagefile.sys"));
         assert_eq!(reaction("Windows\\Temp\\x"), None);
         assert!(reaction("Users\\me\\AppData\\Local\\x").unwrap() > reaction("Users\\me\\Desktop\\x").unwrap());
+    }
+
+    /// The status poll, the drive check and the watcher queue run at the same time all day.
+    /// Taking their locks in different orders once froze the whole app.
+    #[test]
+    fn status_drives_and_changes_do_not_deadlock() {
+        use std::sync::{mpsc, Arc};
+        let dir = std::env::temp_dir().join(format!("rsx-locks-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("known")).unwrap();
+        let ixr = Arc::new(Indexer::open(&dir));
+        let root = display_path(&dir);
+        ixr.write().add_root(&root);
+        let (tx, rx) = mpsc::channel();
+        let until = Instant::now() + Duration::from_secs(2);
+        let spawn = |work: Box<dyn Fn(&Arc<Indexer>) + Send>| {
+            let (i, tx) = (ixr.clone(), tx.clone());
+            std::thread::spawn(move || { while Instant::now() < until { work(&i); } let _ = tx.send(()); });
+        };
+        for _ in 0..3 { spawn(Box::new(|i| { i.status(); })); }
+        spawn(Box::new(|i| { i.refresh_drives(); }));
+        spawn(Box::new(|i| { drop(i.write()); }));
+        let changed = dir.join("known");
+        spawn(Box::new(move |i| {
+            i.write().add_root(&root);
+            i.mark(changed.clone(), Duration::ZERO);
+            i.drain_hot(&mut Vec::new(), &mut Pacer::new(), &mut HashMap::new());
+        }));
+        for _ in 0..6 { rx.recv_timeout(Duration::from_secs(8)).expect("the indexer is deadlocked"); }
+        ixr.stop.store(true, Relaxed);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
