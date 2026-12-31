@@ -11,6 +11,7 @@ import { Details } from './ui/details.js';
 import { ContextMenu, Toasts, DialogHost, TasksPanel } from './ui/overlays.js';
 import { Palette } from './ui/palette.js';
 import { QuickLook } from './ui/quicklook.js';
+import { Editor } from './ui/editor.js';
 import { Quick } from './ui/quick.js';
 import { PlayerBar } from './ui/player.js';
 
@@ -44,7 +45,7 @@ function Root() {
     </div>
     <${PlayerBar} />
     <${StatusBar} />
-    <${ContextMenu} /><${Toasts} /><${DialogHost} /><${TasksPanel} /><${Palette} /><${QuickLook} />
+    <${ContextMenu} /><${Toasts} /><${DialogHost} /><${TasksPanel} /><${Palette} /><${QuickLook} /><${Editor} />
   </div>`;
 }
 

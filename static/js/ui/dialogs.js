@@ -263,7 +263,7 @@ export const SettingsDialog = (p) => html`<${Settings} ...${p} />`;
 
 const GROUPS = [
   ['Navigate', ['back', 'forward', 'up', 'refresh', 'address', 'filter', 'palette', 'search']],
-  ['Select and open', ['selectAll', 'open', 'openOutside', 'openTab', 'quickLook', 'winMenu', 'properties']],
+  ['Select and open', ['selectAll', 'open', 'openOutside', 'edit', 'openTab', 'quickLook', 'winMenu', 'properties']],
   ['Edit', ['cut', 'copy', 'paste', 'copyPath', 'rename', 'delete', 'deletePerm', 'undo', 'redo', 'newFolder', 'newFile', 'pin']],
   ['Tabs and panes', ['newTab', 'closeTab', 'reopenTab', 'nextTab', 'split', 'switchPane', 'copyOther', 'moveOther']],
   ['View', ['toggleHidden', 'toggleSidebar', 'toggleDetails', 'viewDetails', 'viewCompact', 'viewGrid', 'settings']],

@@ -51,7 +51,7 @@ pub fn kind_of_ext(ext: &str) -> u8 {
         "txt" | "log" | "md" | "markdown" | "rst" | "nfo" | "adoc" | "org" | "tex" => 8,
         "json" | "jsonc" | "json5" | "xml" | "yaml" | "yml" | "toml" | "ini" | "cfg" | "conf" | "env" | "properties" | "plist" | "sqlite"
         | "sqlite3" | "db" | "mdb" | "parquet" | "lock" | "gguf" | "safetensors" | "ckpt" | "onnx" | "pth" => 9,
-        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "iso" | "cab" | "dmg" | "jar" | "vhd" | "vhdx" | "vmdk" | "vdi" | "qcow2" => 10,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "bz2" | "tbz" | "tbz2" | "xz" | "txz" | "zst" | "tzst" | "lzma" | "lzh" | "lha" | "iso" | "cab" | "dmg" | "jar" | "vhd" | "vhdx" | "vmdk" | "vdi" | "qcow2" => 10,
         "exe" | "msi" | "dll" | "app" | "apk" | "deb" | "rpm" | "appimage" | "com" | "sys" => 11,
         "ttf" | "otf" | "woff" | "woff2" | "eot" => 12,
         "epub" | "mobi" | "azw3" | "fb2" | "djvu" => 13,

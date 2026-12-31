@@ -1,7 +1,7 @@
 import { get, post, uploadFile } from '../lib/api.js';
 import { media } from './media.js';
 import { askDropPaths } from '../lib/native.js';
-import { previewKind } from '../lib/icons.js';
+import { isArchive, previewKind } from '../lib/icons.js';
 import { baseName, copyText, parentPath, plural, samePath, uid, volumeOf } from '../lib/util.js';
 
 const names = (paths) => (paths.length === 1 ? `“${baseName(paths[0])}”` : plural(paths.length, 'item'));
@@ -256,15 +256,27 @@ export class Ops {
     } catch (e) { a.toast(e.message, { kind: 'error' }); }
   }
 
-  async extract(path) {
+  /** Everything, into a folder next to the archive, or only the item called `inner`. */
+  async extract(path, inner = null) {
     const a = this.app;
     try {
-      const { job, result } = await a.job('/api/fs/extract', { path });
-      if (job.state === 'error') return a.toast(job.error || 'Could not extract', { kind: 'error' });
+      const { job, result } = await a.job('/api/fs/extract', { path, inner });
+      if (job.state === 'error') { a.toast(job.error || 'Could not extract', { kind: 'error' }); return this.afterChange([parentPath(path)]); }
       await this.afterChange([parentPath(path)]);
-      a.toast(`Extracted to “${baseName(result.path)}”`, { kind: 'ok', action: { label: 'Open', run: () => a.go(result.path) } });
-      this.pushUndo({ label: 'extract', undo: () => this._silentDelete([result.path]), redo: () => this.extract(path) });
+      a.toast(`Extracted to “${baseName(result.path)}”${result.skipped ? `. ${plural(result.skipped, 'unsafe entry', 'unsafe entries')} left out` : ''}`, { kind: 'ok', action: { label: inner ? 'Show' : 'Open', run: () => { a.closeQuickLook(); if (inner) a.go(parentPath(result.path), { select: result.path }); else a.go(result.path); } } });
+      this.pushUndo({ label: 'extract', undo: () => this._silentDelete([result.path]), redo: () => this.extract(path, inner) });
     } catch (e) { a.toast(e.message, { kind: 'error' }); }
+  }
+
+  /** Opens a file that is inside an archive. `dir` is where to come back to. */
+  async openInArchive(archive, item, dir) {
+    const a = this.app, pane = a.quickLook?.pane || a.pane, back = a.quickLook?.back;
+    try {
+      const e = { ...await post('/api/archive/open', { path: archive.path, index: item.i }), temp: true };
+      if (!a.quickLook) return;   // closed in the meantime
+      if (['image', 'video', 'audio', 'pdf', 'archive', 'text', 'markdown', 'json', 'csv'].includes(previewKind(e))) a.openQuickLook(pane, e, { list: [e], back: { entry: archive, dir, back } });
+      else await post('/api/open', { path: e.path });
+    } catch (x) { a.toast(x.message, { kind: 'error' }); }
   }
 
   /* ------------------------------ labels and stars -------------------------- */
@@ -289,7 +301,7 @@ export class Ops {
   /** Opens like a double click. Media and PDFs play right here, instantly, unless `outside`. */
   async open(entry, { newTab = false, outside = false, pane = null, list = null } = {}) {
     if (entry.isDir) return this.app.go(entry.path, { newTab });
-    if (!outside && this.app.settings.openInside && ['image', 'video', 'audio', 'pdf'].includes(previewKind(entry))) {
+    if (!outside && this.app.settings.openInside && (['image', 'video', 'audio', 'pdf'].includes(previewKind(entry)) || (isArchive(entry) && !['iso', 'jar'].includes(entry.ext)))) {
       this.app.openQuickLook(pane || this.app.pane, entry, { play: true, list });
       post('/api/opened', { path: entry.path }).catch(() => {});
       return;

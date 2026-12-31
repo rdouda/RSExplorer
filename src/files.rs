@@ -1,7 +1,6 @@
 //! Reading file contents: raw streaming, previews, thumbnails, hashes, uploads and OS launchers.
 
-use crate::common::*;
-use crate::sys;
+use crate::{archive, common::*, sys};
 use axum::{
     body::Body,
     extract::{Query, State},
@@ -19,7 +18,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    time::{Duration, UNIX_EPOCH},
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::{ReaderStream, StreamReader};
@@ -91,8 +90,64 @@ fn decode_text(buf: &[u8]) -> (String, &'static str) {
             .collect();
         return (String::from_utf16_lossy(&units), if le { "UTF-16 LE" } else { "UTF-16 BE" });
     }
-    let body = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(buf);
-    (String::from_utf8_lossy(body).to_string(), "UTF-8")
+    match buf.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        Some(b) => (String::from_utf8_lossy(b).to_string(), "UTF-8 with BOM"),
+        None => (String::from_utf8_lossy(buf).to_string(), "UTF-8"),
+    }
+}
+
+/// The reverse of `decode_text`.
+fn encode_text(s: &str, encoding: &str) -> Option<Vec<u8>> {
+    Some(match encoding {
+        "UTF-8" => s.as_bytes().to_vec(),
+        "UTF-8 with BOM" => [&[0xEF, 0xBB, 0xBF], s.as_bytes()].concat(),
+        "UTF-16 LE" => [0xFF, 0xFE].into_iter().chain(s.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
+        "UTF-16 BE" => [0xFE, 0xFF].into_iter().chain(s.encode_utf16().flat_map(u16::to_be_bytes)).collect(),
+        _ => return None,
+    })
+}
+
+/// Changes whenever the file does, so an edit never overwrites somebody else's.
+fn version_of(md: &fs::Metadata) -> String {
+    let t = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    format!("{:x}-{t:x}", md.len())
+}
+
+/// Puts new contents in place in one step: a crash or a full disk leaves the old file whole.
+fn replace_text(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // A link stays a link; what it points to is changed.
+    let path = &fs::canonicalize(path)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.{:x}.rsx-save", std::process::id()));
+    let mut f = fs::File::options().write(true).create_new(true).open(&tmp)?;
+    let done = f.write_all(bytes).and_then(|_| f.sync_all());
+    drop(f);
+    let done = done.and_then(|_| sys::replace_file(path, &tmp));
+    if done.is_err() { let _ = fs::remove_file(&tmp); }
+    done
+}
+
+const MAX_EDIT: usize = 8 << 20;
+
+#[derive(Deserialize)]
+pub struct SaveReq { path: String, content: String, encoding: String, version: String, #[serde(default)] force: bool }
+
+pub async fn file_save(State(st): State<St>, Json(r): Json<SaveReq>) -> ApiResult<Json<Value>> {
+    blocking(move || {
+        let path = norm_path(&r.path);
+        let md = meta_of(&path)?;
+        if !md.is_file() { return Err(ApiError::bad("Path is not a file")); }
+        if md.permissions().readonly() { return Err(ApiError::bad("This file is read-only")); }
+        if !r.force && version_of(&md) != r.version { return Err(ApiError::conflict("The file was changed by another program")); }
+        let bytes = encode_text(&r.content, &r.encoding).ok_or_else(|| ApiError::bad("Unknown text encoding"))?;
+        if bytes.len() > MAX_EDIT { return Err(ApiError::bad("The text is too long to save here")); }
+        replace_text(&path, &bytes).map_err(|e| ApiError::internal(format!("Could not save: {e}")))?;
+        st.idx.touched(path.parent().map(Path::to_path_buf));
+        let md = meta_of(&path)?;
+        Ok(Json(json!({ "version": version_of(&md), "size": md.len(), "mtime": mtime_secs(&md) })))
+    })
+    .await
 }
 
 pub async fn file_text(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
@@ -107,7 +162,14 @@ pub async fn file_text(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
         let utf16 = buf.starts_with(&[0xFF, 0xFE]) || buf.starts_with(&[0xFE, 0xFF]);
         let is_text = utf16 || !buf.iter().take(8192).any(|b| *b == 0);
         let (content, encoding) = if is_text { decode_text(&buf) } else { (String::new(), "binary") };
+        // Only what comes back byte for byte may be edited: other encodings would be damaged.
+        let why = if md.len() > max { "This file is too large to edit here" }
+            else if !is_text { "This is not a text file" }
+            else if md.permissions().readonly() { "This file is read-only" }
+            else if encode_text(&content, encoding).as_deref() != Some(&buf[..]) { "This file uses an older text encoding that cannot be saved here" }
+            else { "" };
         Ok(Json(json!({
+            "editable": why.is_empty(), "why": why, "version": version_of(&md),
             "isText": is_text, "content": content, "encoding": encoding,
             "size": md.len(), "truncated": md.len() > max,
         })))
@@ -339,21 +401,38 @@ pub async fn thumb(State(st): State<St>, Query(q): Query<FileQuery>) -> Response
 // Archives and checksums
 // ---------------------------------------------------------------------------
 
-pub async fn archive_list(Query(q): Query<FileQuery>) -> ApiResult<Json<Value>> {
+#[derive(Deserialize)]
+pub struct ArchiveQuery { path: String, quick: Option<u8> }
+
+/// `quick` is for the details pane, where nobody asked to read a large archive to its end.
+pub async fn archive_list(Query(q): Query<ArchiveQuery>) -> ApiResult<Json<Value>> {
     blocking(move || {
         let path = norm_path(&q.path);
-        let file = fs::File::open(&path)?;
-        let mut zip = zip::ZipArchive::new(file).map_err(|e| ApiError::bad(format!("Not a readable ZIP archive: {e}")))?;
-        let total = zip.len();
-        let mut entries = Vec::new();
-        for i in 0..total.min(3000) {
-            if let Ok(f) = zip.by_index_raw(i) {
-                entries.push(json!({
-                    "name": f.name(), "size": f.size(), "packed": f.compressed_size(), "isDir": f.is_dir(),
-                }));
-            }
-        }
-        Ok(Json(json!({ "entries": entries, "total": total, "truncated": total > 3000 })))
+        meta_of(&path)?;
+        let limit = Duration::from_millis(if q.quick == Some(1) { 1500 } else { 60_000 });
+        let l = archive::list(&path, limit).map_err(ApiError::bad)?;
+        let entries: Vec<Value> = l.items.iter().map(|i| json!({ "i": i.index, "name": i.name, "size": i.size, "mtime": i.mtime, "isDir": i.dir, "locked": i.locked })).collect();
+        Ok(Json(json!({ "total": entries.len(), "entries": entries, "truncated": !l.complete })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct ArchiveOpenReq { path: String, index: usize }
+
+/// Unpacks one file to a temporary place and says where, so it opens like any other.
+pub async fn archive_open(State(st): State<St>, Json(r): Json<ArchiveOpenReq>) -> ApiResult<Json<Value>> {
+    blocking(move || {
+        let path = norm_path(&r.path);
+        let md = meta_of(&path)?;
+        let mut h = Sha1::new();
+        h.update(format!("{}|{}|{}|{}", key_of(&display_path(&path)), mtime_secs(&md), md.len(), r.index));
+        let base = st.data_dir.join("tmp").join(archive::OPENED).join(&hex_of(&h.finalize())[..16]);
+        // Opened before: the same file again.
+        let known = fs::read_dir(&base).ok().and_then(|d| d.flatten().next()).map(|f| f.path());
+        let file = match known { Some(f) => f, None => archive::open_one(&path, r.index, &base).map_err(ApiError::bad)? };
+        let e = entry_for(&file, file_name_of(&display_path(&file)), &fs::symlink_metadata(&file)?);
+        Ok(Json(json!(e)))
     })
     .await
 }
@@ -553,4 +632,34 @@ pub async fn clipboard_save(State(st): State<St>, Json(req): Json<PathReq>) -> A
         Ok(Json(json!({ "path": display_path(&out) })))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_survives_a_round_trip() {
+        for bytes in [&b"a\r\nb"[..], b"\xEF\xBB\xBFx", b"\xFF\xFEa\0\xE9\0", b"\xFE\xFF\0a", "日本".as_bytes(), b""] {
+            let (s, enc) = decode_text(bytes);
+            assert_eq!(encode_text(&s, enc).as_deref(), Some(bytes), "{enc}");
+        }
+        // Windows-1252: must be noticed, not turned into question marks.
+        let (s, enc) = decode_text(b"caf\xE9");
+        assert_ne!(encode_text(&s, enc).as_deref(), Some(&b"caf\xE9"[..]));
+    }
+
+    #[test]
+    fn saving_replaces_the_contents_and_leaves_nothing_behind() {
+        let d = std::env::temp_dir().join(format!("rsx-save-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("Été [1].txt");
+        fs::write(&f, "old and longer").unwrap();
+        let before = version_of(&fs::metadata(&f).unwrap());
+        replace_text(&f, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "new");
+        assert_ne!(version_of(&fs::metadata(&f).unwrap()), before);
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

@@ -3,7 +3,8 @@ import { get } from '../lib/api.js';
 import { app } from './app.js';
 import { inApp, native } from '../lib/native.js';
 import { baseName, parentPath, samePath } from '../lib/util.js';
-import { LABELS, labelName, previewKind } from '../lib/icons.js';
+import { LABELS, isArchive, labelName, previewKind } from '../lib/icons.js';
+import { canEdit, openEditor } from '../ui/editor.js';
 import { BulkRenameDialog, PropertiesDialog, SettingsDialog, ShortcutsDialog, ZipNameDialog } from '../ui/dialogs.js';
 
 /* Helpers ------------------------------------------------------------------ */
@@ -12,7 +13,6 @@ const sel = () => P().selectedEntries();
 const hasSel = () => sel().length > 0;
 const inFolder = () => P().view === 'browse' && !!P().path;
 const one = () => sel().length === 1;
-const isZip = (e) => !e.isDir && ['zip', 'jar'].includes(e.ext);
 
 /** Entries a command acts on: the selection. */
 const targets = () => sel();
@@ -53,6 +53,7 @@ export const COMMANDS = [
   { id: 'openTab', title: 'Open in new tab', icon: 'plus', keys: ['Ctrl+Enter'], enabled: () => sel().some((e) => e.isDir), run: () => targets().filter((e) => e.isDir).forEach((e, i) => app.newTab(e.path, { activate: i === 0 })) },
   { id: 'quickLook', title: 'Quick look', icon: 'eye', keys: ['Space'], enabled: () => P().items.length > 0, run: () => { const e = P().map.get(P().cursor) || sel()[0] || P().items[0]; if (e) app.openQuickLook(P(), e); } },
   { id: 'openOutside', title: 'Open in default program', icon: 'external', keys: ['Ctrl+Shift+Enter'], enabled: () => sel().some((e) => !e.isDir), run: () => targets().filter((e) => !e.isDir).forEach((e) => app.ops.open(e, { outside: true })) },
+  { id: 'edit', title: 'Edit text', icon: 'rename', keys: ['Ctrl+E'], enabled: () => one() && canEdit(sel()[0]), run: () => openEditor(sel()[0]) },
   { id: 'openWith', title: 'Open with…', icon: 'app', enabled: () => one() && !sel()[0].isDir, run: () => app.ops.launch('with', sel()[0].path) },
   { id: 'runAdmin', title: 'Run as administrator', icon: 'shield', enabled: () => one() && ['exe', 'msi', 'bat', 'cmd', 'lnk'].includes(sel()[0].ext), run: () => app.ops.launch('admin', sel()[0].path) },
   { id: 'winMenu', title: 'More Windows options…', icon: 'windows', keys: ['Shift+F10'], enabled: () => inApp && (hasSel() || inFolder()), run: () => native('menu', { paths: hasSel() ? P().selectedPaths() : [P().path] }) },
@@ -82,7 +83,7 @@ export const COMMANDS = [
     const name = await app.custom((close) => ZipNameDialog({ entries: t, close }), { width: 400 });
     if (name) app.ops.zip(t.map((e) => e.path), { name });
   } },
-  { id: 'extract', title: 'Extract here', icon: 'extract', enabled: () => one() && isZip(sel()[0]), run: () => app.ops.extract(sel()[0].path) },
+  { id: 'extract', title: 'Extract here', icon: 'extract', enabled: () => one() && isArchive(sel()[0]), run: () => app.ops.extract(sel()[0].path) },
   { id: 'star', title: 'Star / unstar', icon: 'star', enabled: hasSel, run: () => app.ops.toggleStar(targets()) },
   { id: 'pin', title: 'Pin folder to sidebar', icon: 'pin', keys: ['Ctrl+Shift+D'], enabled: () => (one() && sel()[0].isDir) || inFolder(),
     run: () => { const p = one() && sel()[0].isDir ? sel()[0].path : P().path; app.isPinned(p) ? app.unpin(p) : app.pin(p); } },
@@ -129,7 +130,7 @@ export const shortcutOf = (id) => { const k = byId[id]?.keys?.[0]; return k ? pr
 /* Keyboard -------------------------------------------------------------------*/
 
 export function handleKey(e) {
-  if (app.dialogs.length || app.palette || app.quickLook || e.defaultPrevented) return;
+  if (app.dialogs.length || app.palette || app.quickLook || app.editor || e.defaultPrevented) return;
   const t = document.activeElement;
   const typing = t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
   const c = combo(e);
@@ -214,6 +215,7 @@ export function entryMenu(entries) {
   const items = [];
   items.push(item('open'));
   if (single && !single.isDir) items.push(item('openOutside'), item('openWith'));
+  if (single && isEnabled(byId.edit)) items.push(item('edit'));
   if (single && isEnabled(byId.runAdmin)) items.push(item('runAdmin'));
   if (entries.some((e) => e.isDir)) items.push(item('openTab'));
   if (single && !single.isDir) items.push(item('quickLook', { label: 'Quick look' }));
@@ -231,7 +233,7 @@ export function entryMenu(entries) {
   if (single?.isDir) items.push({ label: app.isPinned(single.path) ? 'Unpin from sidebar' : 'Pin to sidebar', icon: 'pin', onClick: () => (app.isPinned(single.path) ? app.unpin(single.path) : app.pin(single.path)) });
   items.push(SEP);
   items.push(item('zip'));
-  if (single && isZip(single)) items.push(item('extract'));
+  if (single && isArchive(single)) items.push(item('extract'));
   if (single?.isDir) {
     items.push(item('terminal', { label: 'Open terminal here' }), item('vscode'));
     items.push({ label: 'What takes the space?', icon: 'pie', onClick: () => pane.showView('usage', true, single.path) });

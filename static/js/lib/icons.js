@@ -96,7 +96,7 @@ const KINDS = {
   code: { label: 'Code', exts: set('js mjs cjs jsx ts tsx py pyw rs go java c h cpp cc hpp cs php rb swift kt kts lua pl r scala dart vue svelte html htm css scss sass less sh bash zsh fish ps1 psm1 bat cmd sql graphql proto gradle make cmake zig nim ex exs erl hs clj') },
   text: { label: 'Text', exts: set('txt log md markdown rst nfo adoc org tex') },
   data: { label: 'Data', exts: set('json jsonc json5 xml yaml yml toml ini cfg conf env properties plist sqlite sqlite3 db mdb parquet lock') },
-  archive: { label: 'Archive', exts: set('zip rar 7z tar gz tgz bz2 xz zst iso cab dmg jar') },
+  archive: { label: 'Archive', exts: set('zip rar 7z tar gz tgz bz2 tbz tbz2 xz txz zst tzst lzma lzh lha iso cab dmg jar') },
   exe: { label: 'Application', exts: set('exe msi dll app apk deb rpm appimage com sys') },
   font: { label: 'Font', exts: set('ttf otf woff woff2 eot') },
   ebook: { label: 'E-book', exts: set('epub mobi azw3 fb2 djvu') },
@@ -150,6 +150,9 @@ export function typeName(e) {
   return NAMES[e.ext] || `${e.ext.toUpperCase()} file`;
 }
 
+/** Archives we can look into and unpack ourselves. */
+export const isArchive = (e) => !e.isDir && kindOfExt(e.ext) === 'archive' && e.ext !== 'dmg';
+
 /** How should the previewer treat this file? */
 export function previewKind(e) {
   const x = e.ext;
@@ -161,7 +164,7 @@ export function previewKind(e) {
   if (x === 'md' || x === 'markdown') return 'markdown';
   if (x === 'csv' || x === 'tsv') return 'csv';
   if (x === 'json' || x === 'jsonc') return 'json';
-  if (x === 'zip' || x === 'jar') return 'archive';
+  if (isArchive(e)) return 'archive';
   if (['doc', 'slide', 'sheet', 'exe'].includes(k)) return 'picture'; // Windows may have a thumbnail
   if (['archive', 'font', 'ebook', 'game'].includes(k)) return 'other';
   return 'text'; // code, text, data and unknown extensions are probed as text
@@ -208,9 +211,10 @@ export function FileIcon({ ext = '', size = 18, name }) {
     <path class="fd" d="M14.2 2.5V8h5.3z" />
     ${!big && glyph && html`<path class="gl" d=${glyph} fill="none" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />`}
     ${!big && !glyph && label && html`<text class="gt" x="12.2" y="17" text-anchor="middle" font-size=${label.length > 2 ? 4.6 : 6}>${label}</text>`}
-    ${big && html`<rect class="bd" x="4.9" y="14.2" width="14.6" height="5.2" rx="1" />
-      <text class="bt" x="12.2" y="18.1" text-anchor="middle" font-size=${label.length > 3 ? 3.7 : 4.3}>${label || 'FILE'}</text>
-      ${glyph && html`<path class="gl" d=${glyph} transform="translate(0,-2.2)" fill="none" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />`}`}
+    ${/* Large: the symbol above, the name in its own band below. */''}
+    ${big && html`<rect class="bd" x="4.9" y="15.2" width="14.6" height="4.8" rx="1" />
+      <text class="bt" x="12.2" y="18.9" text-anchor="middle" font-size=${label.length > 3 ? 3.7 : 4.3}>${label || 'FILE'}</text>
+      ${glyph && html`<path class="gl" d=${glyph} transform="translate(12.2 11.3) scale(.68) translate(-12 -14.4)" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />`}`}
   </svg>`;
 }
 

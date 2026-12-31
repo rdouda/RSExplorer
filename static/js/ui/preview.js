@@ -2,6 +2,7 @@ import { html, useEffect, useMemo, useRef, useState } from '/vendor/preact.js';
 import { get, rawUrl, thumbUrl } from '../lib/api.js';
 import { Icon, EntryIcon, FileIcon, FolderIcon, previewKind } from '../lib/icons.js';
 import { app } from '../state/app.js';
+import { ArchiveView } from './archive.js';
 import { Player, Cover } from './player.js';
 import { media, playable } from '../state/media.js';
 import { useEmit } from '../lib/store.js';
@@ -11,6 +12,7 @@ import { clamp, cls, fmtBytes, fmtDuration, parentPath, plural } from '../lib/ut
 
 /* A small promise cache so flipping between files is instant. */
 const cache = new Map();
+export const clearPreviews = () => cache.clear();
 function cached(key, loader) {
   if (cache.has(key)) return cache.get(key);
   const p = loader();
@@ -175,17 +177,17 @@ function HexPreview({ e, large }) {
 
 /* ------------------------------------- archives ---------------------------------- */
 
-function ArchivePreview({ e, large }) {
-  const st = useLoad(`a|${e.path}|${e.mtime}|${e.size}`, () => get('/api/archive/list', { path: e.path }));
+function ArchivePreview({ e }) {
+  const st = useLoad(`a|${e.path}|${e.mtime}|${e.size}`, () => get('/api/archive/list', { path: e.path, quick: 1 }));
   if (st.loading) return html`<${Loading} />`;
   if (st.error) return html`<${Failed} e=${e} msg=${st.error} />`;
   const d = st.data;
-  const total = d.entries.reduce((n, x) => n + x.size, 0);
-  return html`<div class=${cls('arc', large && 'large')}>
-    <div class="arc-sum"><b>${plural(d.total, 'entry', 'entries')}</b><span>${fmtBytes(total)} uncompressed${total ? `, ${fmtBytes(e.size)} packed` : ''}</span></div>
-    <div class="arc-list">${d.entries.slice(0, large ? 600 : 120).map((x) => html`<div class="arc-row"><${x.isDir ? FolderIcon : FileIcon} size=${16} ext=${x.name.split('.').pop()} />
-      <span class="ell" dir="auto" title=${x.name}>${x.name}</span><em>${x.isDir ? '' : fmtBytes(x.size)}</em></div>`)}
-      ${d.entries.length > (large ? 600 : 120) && html`<div class="pv-note">and ${d.total - (large ? 600 : 120)} more…</div>`}</div></div>`;
+  const total = d.entries.reduce((n, x) => n + (x.size || 0), 0);
+  return html`<div class="arc">
+    <div class="arc-sum"><b>${plural(d.total, 'entry', 'entries')}${d.truncated ? ' so far' : ''}</b><span>${fmtBytes(total)} uncompressed, ${fmtBytes(e.size)} packed</span></div>
+    <div class="arc-list">${d.entries.slice(0, 120).map((x) => html`<div class="arc-row"><${x.isDir ? FolderIcon : FileIcon} size=${16} ext=${x.name.split('.').pop()} />
+      <span class="ell" dir="auto" title=${x.name}>${x.name}</span><em>${x.isDir || x.size == null ? '' : fmtBytes(x.size)}</em></div>`)}
+      ${d.total > 120 && html`<div class="pv-note">and ${(d.total - 120).toLocaleString()} more…</div>`}</div></div>`;
 }
 
 /* -------------------------------------- media ----------------------------------- */
@@ -245,7 +247,7 @@ export function Preview({ e, large = false, onMeta, onUnplayable }) {
   if (kind === 'video' || kind === 'audio') return html`<${MediaPreview} e=${e} kind=${kind} large=${large} onMeta=${onMeta} onUnplayable=${onUnplayable} />`;
   if (kind === 'picture') return html`<${PicturePreview} e=${e} large=${large} />`;
   if (kind === 'pdf') return large ? html`<iframe class="pv-pdf" src=${rawUrl(e.path)} title=${e.name}></iframe>` : html`<${PicturePreview} e=${e} fallback=${html`<div class="pv-state"><${FileIcon} ext="pdf" size=${84} /><p>Press <kbd>Space</kbd> to read this PDF.</p></div>`} />`;
-  if (kind === 'archive') return html`<${ArchivePreview} e=${e} large=${large} />`;
+  if (kind === 'archive') return large ? html`<${ArchiveView} e=${e} />` : html`<${ArchivePreview} e=${e} />`;
   if (kind === 'csv') return html`<${CsvPreview} e=${e} large=${large} />`;
   if (kind === 'text' || kind === 'markdown' || kind === 'json') return html`<${TextPreview} e=${e} large=${large} onMeta=${onMeta} />`;
   if (kind === 'probe') return html`<${TextPreview} e=${e} large=${large} onMeta=${onMeta} />`;

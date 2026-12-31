@@ -516,6 +516,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "deflate64"
+version = "0.1.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac6b926516df9c60bfa16e107b21086399f8285a44ca9711344b9e553c5146e2"
+
+[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2460,7 +2466,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rsexplorer"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "axum",
  "futures-util",
@@ -2496,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "rsexplorer-setup"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "serde_json",
  "tao",
@@ -4128,6 +4134,7 @@ dependencies = [
  "arbitrary",
  "crc32fast",
  "crossbeam-utils",
+ "deflate64",
  "flate2",
  "indexmap",
  "memchr",

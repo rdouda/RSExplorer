@@ -97,6 +97,8 @@ struct Win {
     playing: bool,
     /// The player holds something, even if paused: a restart would lose it.
     queued: bool,
+    /// The text editor holds changes that are not saved.
+    editing: bool,
     /// The page asks to be shown once it has drawn; this is only the fallback.
     show_at: Option<Instant>,
 }
@@ -170,7 +172,7 @@ impl Shell {
 
         self.next += 1;
         self.last = id;
-        self.wins.push(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, queued: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
+        self.wins.push(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, queued: false, editing: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
         Ok(())
     }
 
@@ -230,7 +232,7 @@ impl Shell {
         let id = self.next;
         let view = self.web_view(&window, id, Some(json!({ "quick": true })))?;
         self.next += 1;
-        self.quick = Some(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, queued: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
+        self.quick = Some(Win { id, view, window, ready: false, waiting: vec![], was_max: false, playing: false, queued: false, editing: false, show_at: Some(Instant::now() + Duration::from_millis(2500)) });
         Ok(())
     }
 
@@ -301,6 +303,7 @@ impl Shell {
 
     /// Close button or Alt+F4. Only the last window goes to the tray.
     fn close(&mut self, i: usize) {
+        if self.wins[i].editing && (self.wins.len() > 1 || !self.close_to_tray) { self.unsaved(); return; }
         self.save_place(i);
         if self.wins.len() > 1 {
             self.wins.remove(i);
@@ -334,9 +337,19 @@ impl Shell {
     }
 
     /// The user quits. An update that is ready goes in now, while nobody needs the app.
-    fn leave(&mut self) -> ! {
+    fn leave(&mut self) {
+        if self.unsaved() { return; }
         crate::update::install_on_quit(&self.st);
-        self.quit()
+        self.quit();
+    }
+
+    /// Text that is not saved keeps the app open: its window comes up and asks.
+    fn unsaved(&mut self) -> bool {
+        let Some(i) = self.wins.iter().position(|w| w.editing) else { return false };
+        self.last = self.wins[i].id;
+        self.wins[i].show();
+        self.wins[i].page(json!({ "type": "unsaved" }));
+        true
     }
 
     fn quit(&mut self) -> ! {
@@ -411,6 +424,7 @@ impl Shell {
             }
             "menu" => { sys::shell_menu(w.window.hwnd(), &paths()); w.page(json!({ "type": "menuDone" })); }
             "playing" => { w.playing = m["on"].as_bool().unwrap_or(false); w.queued = m["queued"].as_bool().unwrap_or(false); w.rest(); }
+            "editing" => w.editing = m["on"].as_bool().unwrap_or(false),
             "tray" => self.set_tray(m["on"].as_bool().unwrap_or(true)),
             "hotkey" => {
                 self.set_hotkey(m["on"].as_bool().unwrap_or(true));
@@ -505,10 +519,10 @@ pub fn run(st: St, url: String, args: app::Args, rt: tokio::runtime::Runtime, lo
                 UiEvent::IntegrationChanged => refresh_win_e(),
                 UiEvent::UpdateChanged => for w in &mut sh.wins { w.page(json!({ "type": "update" })); },
                 UiEvent::UpdateIfIdle => {
-                    let away = sh.wins.iter().chain(sh.quick.as_ref()).all(|w| !w.window.is_visible() && !w.queued && w.show_at.is_none());
+                    let away = sh.wins.iter().chain(sh.quick.as_ref()).all(|w| !w.window.is_visible() && !w.queued && !w.editing && w.show_at.is_none());
                     if away { crate::update::install_in_tray(&sh.st); }
                 }
-                UiEvent::Quit => sh.quit(),
+                UiEvent::Quit => if !sh.unsaved() { sh.quit() },
                 UiEvent::Leave => sh.leave(),
             },
             Event::WindowEvent { window_id, event, .. } => {

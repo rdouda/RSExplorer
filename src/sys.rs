@@ -133,6 +133,12 @@ mod win {
     pub fn is_dir_attr(md: &Metadata) -> bool { md.file_attributes() & 0x10 != 0 }
 
     /// Identifies the bytes behind a path, so hard links are not mistaken for copies.
+    /// Swaps in a new file and keeps what belongs to the old one: permissions, attributes, dates.
+    pub fn replace_file(old: &Path, new: &Path) -> io::Result<()> {
+        // SAFETY: both strings end in zero and outlive the call.
+        unsafe { ReplaceFileW(PCWSTR(wide(old).as_ptr()), PCWSTR(wide(new).as_ptr()), None, REPLACE_FILE_FLAGS(0), None, None) }.map_err(werr)
+    }
+
     pub fn file_id(p: &Path) -> Option<(u32, u64)> {
         use std::os::windows::io::AsRawHandle;
         let f = std::fs::File::open(p).ok()?;
@@ -454,6 +460,7 @@ mod other {
     use std::{fs::Metadata, io, path::{Path, PathBuf}};
 
     pub fn activity() -> Activity { Activity::default() }
+    pub fn replace_file(old: &Path, new: &Path) -> io::Result<()> { std::fs::rename(new, old) }
     pub fn lowest_priority() {}
     pub fn background(_: bool) {}
     pub fn fixed_drives() -> Vec<Drive> { vec![Drive { mount: "/".into(), total: 1, free: 0, external: true, spinning: false }] }

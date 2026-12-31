@@ -7,6 +7,7 @@
 
 mod analyze;
 mod app;
+mod archive;
 mod browse;
 mod cleanup;
 mod common;
@@ -110,6 +111,9 @@ fn main() {
     };
     lock.publish(port, &state.token);
 
+    // Files that were looked at inside archives last time.
+    let opened = state.data_dir.join("tmp").join(archive::OPENED);
+    std::thread::spawn(move || std::fs::remove_dir_all(opened));
     let thumbs = state.data_dir.join("thumbs");
     std::thread::spawn(move || prune_cache(thumbs));
     if !args.no_index {

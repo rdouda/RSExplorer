@@ -6,6 +6,7 @@ import { Pane } from './pane.js';
 import { Ops } from './ops.js';
 import { media } from './media.js';
 import { NewsDialog } from '../ui/news.js';
+import { closeEditor } from '../ui/editor.js';
 
 const DEFAULTS = {
   theme: 'system', accent: 'cobalt', density: 'comfortable',
@@ -40,7 +41,7 @@ class App extends Emitter {
     this.drag = null;                // { paths, side }
     this.undoStack = []; this.redoStack = [];
     this.jobs = []; this.localJobs = []; this.tasksOpen = false;
-    this.toasts = []; this.menu = null; this.dialogs = []; this.palette = null; this.quickLook = null; this.shortcuts = false;
+    this.toasts = []; this.menu = null; this.dialogs = []; this.palette = null; this.quickLook = null; this.editor = null; this.shortcuts = false;
 
     // `expanded` holds `top|path`: the same folder can sit below both the user's name and C:.
     this.tree = { kids: new Map(), loading: new Set(), expanded: new Set() };
@@ -125,6 +126,8 @@ class App extends Emitter {
         break;
       case 'settings': this.syncSettings(); break;
       case 'update': this.loadUpdate(); break;
+      // Quitting or closing had to stop for this. It can be tried again afterwards.
+      case 'unsaved': closeEditor(); break;
       case 'searchFor': this.closePalette(); this.closeQuickLook(); this.pane.openSearch({ q: m.q, scope: 'all', base: this.pane.cwd, run: true }); break;
       case 'addTab': {
         const t = this.newTab(m.path);
@@ -156,7 +159,7 @@ class App extends Emitter {
   }
   async checkUpdate() { try { this.update = await post('/api/update/check'); this.emit(); } catch (e) { this.toast(e.message, { kind: 'error' }); } }
   async installUpdate() {
-    if (this.updating) return;
+    if (this.updating || (this.editor && !(await closeEditor()))) return;
     this.updating = true; this.emit();
     // The installer closes this window. Still here after a while means it did not work.
     setTimeout(() => { this.updating = false; this.emit(); }, 30000);

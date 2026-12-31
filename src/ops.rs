@@ -1,6 +1,6 @@
 //! Mutating file operations. Anything that can take time runs as a cancellable job.
 
-use crate::common::*;
+use crate::{archive, common::*};
 use crate::browse::{labels_deleted, labels_moved};
 use axum::{
     extract::{Query, State},
@@ -14,7 +14,7 @@ use std::{
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, UNIX_EPOCH},
+    time::Duration,
 };
 use walkdir::WalkDir;
 
@@ -600,54 +600,42 @@ pub async fn zip_items(State(st): State<St>, Json(req): Json<ZipReq>) -> ApiResu
 }
 
 #[derive(Deserialize)]
-pub struct ExtractReq { path: String, dest: Option<String> }
+pub struct ExtractReq {
+    path: String,
+    dest: Option<String>,
+    /// One file or folder inside the archive, instead of everything.
+    inner: Option<String>,
+}
 
 pub async fn extract(State(st): State<St>, Json(req): Json<ExtractReq>) -> ApiResult<Json<Value>> {
     let src = norm_path(&req.path);
     if !src.is_file() { return Err(ApiError::not_found("Archive not found")); }
     let parent = src.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "extracted".into());
+    let inner = req.inner.clone().filter(|s| !s.trim_matches('/').is_empty());
+    let name = match &inner {
+        Some(i) => archive::safe_name(i).and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).ok_or_else(|| ApiError::bad("This item has no usable name"))?,
+        None => {
+            let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "extracted".into());
+            // `photos.tar.gz` becomes `photos`.
+            stem.strip_suffix(".tar").filter(|s| !s.is_empty()).map(str::to_string).unwrap_or(stem)
+        }
+    };
     let dest = match &req.dest {
         Some(d) => norm_path(d),
-        None => unique_path(&parent, &stem),
+        None => unique_path(&parent, &name),
     };
-    let job = st.jobs.create("extract", format!("Extracting “{}”", file_name_of(&display_path(&src))));
+    let what = if inner.is_some() { name } else { file_name_of(&display_path(&src)) };
+    let job = st.jobs.create("extract", format!("Extracting “{what}”"));
     let id = job.id;
     let st2 = st.clone();
 
     spawn_job(job, move |job| {
-        let file = fs::File::open(&src).map_err(|e| e.to_string())?;
-        let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Not a readable ZIP archive: {e}"))?;
-        let total_bytes: u64 = (0..zip.len()).filter_map(|i| zip.by_index_raw(i).ok().map(|f| f.size())).sum();
-        job.total.store(zip.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        job.bytes_total.store(total_bytes, std::sync::atomic::Ordering::Relaxed);
-        fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-        let mut buf = vec![0u8; 1 << 20];
-
-        for i in 0..zip.len() {
-            if job.cancelled() { break; }
-            let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
-            // `enclosed_name` rejects entries that try to escape the folder (zip-slip).
-            let Some(rel) = f.enclosed_name() else { job.tick(); continue };
-            let out = dest.join(rel);
-            job.set_current(&f.name().to_string());
-            if f.is_dir() {
-                fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-            } else {
-                if let Some(p) = out.parent() { fs::create_dir_all(p).map_err(|e| e.to_string())?; }
-                let mut w = fs::File::create(&out).map_err(|e| e.to_string())?;
-                loop {
-                    let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-                    if n == 0 { break; }
-                    w.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-                    job.add_bytes(n as u64);
-                }
-            }
-            job.tick();
-        }
+        let r = archive::extract(&src, &dest, inner.as_deref(), job);
         st2.idx.touched(dest.parent().map(Path::to_path_buf));
-        Ok(json!({ "path": display_path(&dest), "results": [{ "src": "", "dst": display_path(&dest) }] }))
+        // A folder that stayed empty is of no use to anybody.
+        if r.is_err() { let _ = fs::remove_dir(&dest); }
+        let skipped = r?;
+        Ok(json!({ "path": display_path(&dest), "skipped": skipped, "results": [{ "src": "", "dst": display_path(&dest) }] }))
     });
-    let _ = UNIX_EPOCH;
     Ok(Json(json!({ "id": id })))
 }

@@ -51,6 +51,10 @@ button to check at once.
 - `Space` previews anything: code, Markdown, CSV, JSON, ZIP contents, hex.
 - Rest the mouse on a video tile and move sideways to skim through it.
 - Thumbnails for everything Windows has one for.
+- Archives open like folders: ZIP, 7z, RAR, TAR (also GZ, BZ2, XZ, ZST), CAB, LZH and ISO. Open a file
+  straight from the archive, or extract one item or all of it. Archives with a password are not supported.
+- `Ctrl+E` edits a text file. Encoding and line endings are kept, and a file that another program changed
+  in the meantime is not overwritten without asking.
 
 **Everyday work**
 - Tabs, two panes, breadcrumbs, folder tree, pinned and recent folders, colour labels and stars.
@@ -117,6 +121,7 @@ src/
   search.rs       query language and ranking
   analyze.rs      storage map, overview, duplicates, search inside files
   cleanup.rs      clean-up suggestions
+  archive.rs      looking into and unpacking archives (ZIP itself, the rest through Windows' libarchive)
   update.rs       updates from GitHub Releases
   browse.rs, files.rs, ops.rs   folders, file contents, copy/move/delete jobs
 static/           the UI: Preact, no build step

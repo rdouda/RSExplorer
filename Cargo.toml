@@ -1,6 +1,6 @@
 [package]
 name = "rsexplorer"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 description = "A fast file explorer for Windows with instant whole-PC search"
 
@@ -21,7 +21,7 @@ sysinfo = "0.30"
 mime_guess = "2"
 percent-encoding = "2"
 trash = "5"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate", "deflate64"] }
 sha2 = "0.10"
 sha1 = "0.10"
 md-5 = "0.10"
@@ -39,7 +39,7 @@ tray-icon = "0.29"
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
   "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com",
-  "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Power",
+  "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Power",
   "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
   "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",
 ] }

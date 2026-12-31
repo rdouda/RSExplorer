@@ -287,6 +287,8 @@ pub fn news(ix: &Index, want: usize, now: u64) -> Vec<u32> {
 /* ------------------------------ files the user opens ---------------------------- */
 
 pub fn note_open(conn: &Connection, path: &str) {
+    // Unpacked only to be looked at; gone at the next start.
+    if path.contains(crate::archive::OPENED) { return; }
     let _ = conn.execute(
         "INSERT INTO opens (path_lower, path, count, last) VALUES (?1, ?2, 1, ?3) ON CONFLICT(path_lower) DO UPDATE SET path = excluded.path, count = count + 1, last = excluded.last",
         params![key_of(path), path, now_secs() as i64],
